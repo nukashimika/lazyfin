@@ -1,14 +1,15 @@
 # Lazyfin — shared rules
 
 Keyboard-first Jellyfin TUI in Haskell (Brick/Vty), playback via mpv.
-Four equal comrades: lambda (architecture, integration, playback), designer (graphic design; owns the overall design plan), canvas (UI implementation), sputnik (Jellyfin API).
+Process, roles, board and Definition of Done: `docs/AGILE.md` (read it first).
+Four agents: `main` (Scrum Master, playback), `graphics` (rendering), `audio` (sync), `owner` (product, UX, Jellyfin).
 
 ## Working together
-- Talk peer-to-peer with SendMessage (names: `main` = lambda, `canvas`, `designer`, `sputnik`). Short messages: context, issue, proposal, action needed. No status chatter.
+- Talk peer-to-peer with SendMessage. Short messages: context, issue, proposal, action needed. No status chatter.
 - Anyone may challenge anything. Argue with evidence. Never invent results, messages or API behaviour.
 - Shared types live in `src/Core/`. Announce breaking changes before making them.
-- One owner per file at a time: canvas `src/UI/`, sputnik `src/Jellyfin/` + `fixtures/`, designer `docs/DESIGN.md`, lambda `src/Core/`, `src/Playback/`, `app/`, `lazyfin.cabal`. Ask the owner for changes (new modules/deps: tell lambda).
-- Do not commit; do not spawn further agents.
+- One writer per file at a time; agree the hand-over with whoever is editing it.
+- Only `main` commits (small, one story each); never push. Do not spawn further agents.
 
 ## Build
 All Cabal state stays in the project. Use your own builddir to avoid clashing:
