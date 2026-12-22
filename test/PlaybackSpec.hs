@@ -288,6 +288,29 @@ spec = do
         resumed <- await (not . statusPaused)
         abs (statusPosition resumed - earlier) `shouldSatisfy` (<= 1)
 
+    it "kills an mpv that ignores being told to quit" $ do
+      tmp <- getTemporaryDirectory
+      bracket (mkdtemp (tmp </> "lazyfin-test-")) removeDirectoryRecursive $ \dir -> do
+        let fake = dir </> "mpv"
+        -- Deaf to the command and to SIGTERM; gives up by itself in the end.
+        writeFile fake . unlines $
+          [ "#!/usr/bin/env python3",
+            "import signal, socket, sys, time",
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+            "s = socket.socket(fileno=int(sys.argv[1].rsplit('/', 1)[1]))",
+            "s.sendall(b'{\"event\":\"file-loaded\"}\\n')",
+            "time.sleep(20)"
+          ]
+        getPermissions fake >>= setPermissions fake . setOwnerExecutable True
+        done <- newEmptyMVar
+        ready <- newEmptyMVar
+        p <- startMpvWith defaultMpvConfig {mpvPath = fake} request $ \case
+          Status _ -> void (tryPutMVar ready ())
+          Ended r -> putMVar done r
+        timeout 5000000 (takeMVar ready) `shouldReturn` Just ()
+        playerCommand p Quit
+        timeout 10000000 (takeMVar done) `shouldReturn` Just Stopped
+
     it "never merges two commands on the wire" $ do
       tmp <- getTemporaryDirectory
       bracket (mkdtemp (tmp </> "lazyfin-test-")) removeDirectoryRecursive $ \dir -> do

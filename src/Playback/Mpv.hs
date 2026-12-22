@@ -19,7 +19,7 @@ import Data.ByteString.Lazy.Char8 qualified as BL
 import Data.Foldable (for_)
 import Data.IORef
 import Data.List (stripPrefix)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8Lenient, encodeUtf8)
 import Network.Socket
@@ -28,6 +28,7 @@ import Terminal.Graphics (Frame, parseFrames)
 import System.Exit (ExitCode (..))
 import System.IO
 import System.Posix.IO (FdOption (CloseOnExec), setFdOption)
+import System.Posix.Signals (sigKILL, signalProcess)
 import System.Posix.Types (Fd (..))
 import System.Process
 import System.Timeout (timeout)
@@ -80,11 +81,20 @@ session cfg req emit queue =
           let frames = case (video, out) of
                 (Just v, Just pipe) -> withAsync (pump v pipe "") . const
                 _ -> id
+          quitting <- newIORef False
+          -- Ask, then insist: an mpv that stays would hold up whatever plays next.
+          let stop = do
+                terminateProcess ph
+                threadDelay 2000000
+                getPid ph >>= mapM_ (signalProcess sigKILL)
           (final, code) <- frames $ do
-            final <- talk (maybe [] pixelSize drawn) h `finally` hClose h
-            (final,) <$> timeout 3000000 (waitForProcess ph)
-          -- withCreateProcess terminates a process that is still running.
-          pure (endReason (exitNumber <$> code) final)
+            final <- talk (maybe [] pixelSize drawn) (writeIORef quitting True) stop h `finally` hClose h
+            code <- timeout 3000000 (waitForProcess ph)
+            when (isNothing code) (stop >> void (waitForProcess ph))
+            pure (final, code)
+          asked <- readIORef quitting
+          -- Having had to kill it after a quit is still a stop.
+          pure (endReason (if asked then Just 0 else exitNumber <$> code) final)
   where
     video = if playAudioOnly req then Nothing else videoOut cfg
     -- Always drain the pipe: a slow terminal makes mpv drop frames, keeping audio in step.
@@ -123,7 +133,7 @@ session cfg req emit queue =
       ExitSuccess -> 0
       ExitFailure n -> n
 
-    talk drawnAt h = do
+    talk drawnAt asked stop h = do
       -- Two threads send: each command must reach the handle in one write.
       let send v = B.hPutStr h (BL.toStrict (encode v) <> "\n") >> hFlush h
           -- A write after mpv has gone is not an error; the read loop notices.
@@ -136,6 +146,8 @@ session cfg req emit queue =
             for_ (encodeCommand s c) trySend
             case c of
               SetVolume _ -> trySend unmute
+              -- Cancelled with us if mpv leaves as asked.
+              Quit -> asked >> threadDelay 3000000 >> stop
               _ -> pure ()
       let resizing = maybe id (\v k -> withAsync (follow v trySend drawnAt drawnAt) (const k)) video
       withAsync (forever (readChan queue >>= perform)) $ \_ ->

@@ -2,13 +2,15 @@
 
 module GraphicsSpec (spec) where
 
+import Control.Concurrent
 import Control.Exception (bracket, finally)
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless)
 import Data.List (sort)
 import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as B
 import System.Directory
 import System.IO (hFlush, stdout)
+import System.Timeout (timeout)
 import System.Posix.IO
 import System.Posix.Process (getProcessID)
 import Test.Hspec hiding (fit)
@@ -100,6 +102,43 @@ spec = do
       forM_ (stale <> others) $ \name -> writeFile (dir <> "/" <> name) ""
       sweep dir
       sort <$> listDirectory dir `shouldReturn` sort others
+
+  it "drops frames, not the picture, while the terminal is behind" $ withVideo $ \screen _ copy frame -> do
+    let copies = [take (length copy - 1) copy <> show k | k <- [0 .. 9 :: Int]]
+    flip finally (mapM_ removePathForcibly copies) $ do
+      -- Nothing reads them, as with a terminal that has stopped reading.
+      writingTo "/dev/null" (forM_ [1 .. 10 :: Int] (\_ -> showFrame screen frame))
+      mapM doesFileExist copies `shouldReturn` (replicate 8 True <> [False, False])
+      -- One that never reads an object must not freeze the picture for good.
+      writingTo "/dev/null" (forM_ [1 .. 100 :: Int] (\_ -> showFrame screen frame))
+      doesFileExist (copies !! 8) `shouldReturn` True
+
+  it "does not make an unchanged view wait for a frame still being written" $ do
+    screen <- newScreen (Info 8 16 True True)
+    let area = Just (Rect 0 0 10 5)
+    writingTo "/dev/null" (setVideo screen area)
+    (from, to) <- createPipe
+    done <- newEmptyMVar
+    hFlush stdout
+    answered <- bracket (dup stdOutput) (\saved -> dupTo saved stdOutput >> closeFd saved) $ \_ -> do
+      _ <- dupTo to stdOutput
+      closeFd to
+      -- Far more than a pipe holds, and nobody is reading yet.
+      _ <- forkIO (showFrame screen (Frame 2 1 False (B.replicate 1000000 'A')) `finally` putMVar done ())
+      threadDelay 200000
+      answered <- timeout 1000000 (setVideo screen area)
+      reader <- fdToHandle from
+      let drain = B.hGetSome reader 65536 >>= \got -> unless (B.null got) drain
+      _ <- forkIO drain
+      takeMVar done
+      pure answered
+    answered `shouldBe` Just ()
+
+  it "does not render a tall window at its full height" $ do
+    let info = Info 8 16 True True
+    renderSize info (135, 120) `shouldBe` (1080, 810)
+    renderSize info (240, 65) `shouldBe` (1280, 692)
+    renderSize info{sharedMemory = False} (60, 60) `shouldBe` (480, 360)
 
   it "deletes the posters it still holds when it leaves" $ do
     screen <- newScreen (Info 8 16 True True)

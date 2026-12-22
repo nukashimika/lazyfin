@@ -46,7 +46,7 @@ import qualified Graphics.Vty as V
 import Graphics.Vty.Platform.Unix.Input (buildInput)
 import Graphics.Vty.Platform.Unix.Output (buildOutput)
 import Graphics.Vty.Platform.Unix.Settings (defaultSettings)
-import System.Directory (doesDirectoryExist, listDirectory, removeFile)
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.IO (hFlush, stdout)
 import System.Posix.IO (fdReadBuf, fdWriteBuf, stdInput, stdOutput)
@@ -79,6 +79,7 @@ data Video = Video
   { region :: !(Maybe Rect)
   , shown :: !(Maybe (Int, (Int, Int))) -- ^ the image on screen and its pixel size
   , copies :: !Int -- ^ shared objects made so far
+  , held :: !Int -- ^ frames dropped in a row because the terminal is behind
   , shmName :: !(Maybe FilePath)
   }
 
@@ -91,7 +92,7 @@ data Screen = Screen
   }
 
 noVideo :: Video
-noVideo = Video Nothing Nothing 0 Nothing
+noVideo = Video Nothing Nothing 0 0 Nothing
 
 newScreen :: Info -> IO Screen
 newScreen info = Screen info <$> newMVar () <*> newIORef noVideo <*> newIORef (80, 24) <*> newIORef IntSet.empty
@@ -207,11 +208,16 @@ place info v = case (region v, shown v) of
   (Just area, Just (i, size)) -> positioned info area size $ \geometry -> apc ("a=p,i=" <> n i <> ",p=1,q=2," <> geometry) ""
   _ -> ""
 
--- | Where the video goes; Nothing hides it (the pixels are kept).
+{- | Where the video goes; Nothing hides it (the pixels are kept).
+
+Called after every event, so an unchanged view must not wait for the lock, which
+a frame on a slow link holds for a while. Only this function changes the region.
+-}
 setVideo :: Screen -> Maybe Rect -> IO ()
-setVideo screen area = withMVar (lock screen) $ \_ -> do
-  v <- readIORef (video screen)
-  unless (region v == area) $ do
+setVideo screen area = do
+  current <- region <$> readIORef (video screen)
+  unless (current == area) . withMVar (lock screen) $ \_ -> do
+    v <- readIORef (video screen)
     let v' = v{region = area}
     writeIORef (video screen) v'
     writeAll $ case area of
@@ -238,13 +244,19 @@ showFrame screen f = withMVar (lock screen) $ \_ -> do
       pixels <- case mpvObject of
         Nothing -> pure (if fShared f then Nothing else Just (fData f))
         Just path -> do
-          raw <- (Just <$> BS.readFile path) `catch` \(_ :: IOException) -> pure Nothing
+          -- The terminal unlinks what it has read, so an old copy still there means
+          -- it is behind: drop this frame rather than take that one from under it.
+          oldest <- ("/dev/shm/" <>) <$> ownName (copies v - kept)
+          behind <- doesFileExist oldest
+          raw <- if behind && held v < patience
+            then pure Nothing
+            else (Just <$> BS.readFile path) `catch` \(_ :: IOException) -> pure Nothing
           case raw of
             -- A short read means mpv was between frames.
             Just bytes | BS.length bytes >= fWidth f * fHeight f * 3 -> do
               name <- ownName (copies v)
-              -- The terminal has normally unlinked it; this bounds what a slow one can pile up.
-              ownName (copies v - kept) >>= remove . ("/dev/shm/" <>)
+              -- Only there if the terminal never will read it; this bounds what piles up.
+              remove oldest
               let path' = "/dev/shm/" <> name
               try (BS.writeFile path' bytes) >>= \case
                 -- No room: drop the frame rather than stop the video.
@@ -252,7 +264,7 @@ showFrame screen f = withMVar (lock screen) $ \_ -> do
                 Right () -> pure (Just (B64.encode (B.pack ('/' : name))))
             _ -> pure Nothing
       case pixels of
-        Nothing -> writeIORef (video screen) v'
+        Nothing -> writeIORef (video screen) v'{held = held v + 1}
         Just payload -> do
           let next = if fmap fst (shown v) == Just 1 then 2 else 1
               size = (fWidth f, fHeight f)
@@ -264,13 +276,17 @@ showFrame screen f = withMVar (lock screen) $ \_ -> do
                 | otherwise = chunked (header geometry) payload
               old = maybe "" (\(i, _) -> apc ("a=d,d=i,i=" <> n i <> ",q=2") "") (shown v)
           writeAll (positioned (screenInfo screen) area size send <> old)
-          writeIORef (video screen) v'{shown = Just (next, size), copies = copies v + 1}
+          writeIORef (video screen) v'{shown = Just (next, size), copies = copies v + 1, held = 0}
   where
     decodeName = either (const Nothing) (Just . ("/dev/shm" <>) . B.unpack) . B64.decode
 
 -- | How many of our shared objects may exist at once.
 kept :: Int
 kept = 8
+
+-- | How many frames to drop before giving up on a copy ever being read.
+patience :: Int
+patience = 60
 
 ownName :: Int -> IO String
 ownName k = (\pid -> "lazyfin-" <> show pid <> "-" <> show k) <$> getProcessID
@@ -291,8 +307,10 @@ endVideo screen = withMVar (lock screen) $ \_ -> do
 inline transfer costs bandwidth, and past 720p the terminal only works harder.
 -}
 renderSize :: Info -> (Int, Int) -> (Int, Int)
-renderSize info (cols, rows) = (even' (scaled w), even' (scaled h))
+renderSize info (cols, rows) = (even' width, even' (min (scaled h) (width * 3 `div` 4)))
   where
+    -- A tall window gets black bars from 'fit' for free; rendering them would not be.
+    width = scaled w
     w = cols * cellWidth info
     h = rows * cellHeight info
     limit = if sharedMemory info then 1280 else 480 :: Int
