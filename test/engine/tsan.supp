@@ -1,0 +1,4 @@
+# FFmpeg is not instrumented: its frame threads look like races. Only calls made from inside these
+# libraries are ignored; our own accesses are still checked.
+called_from_lib:libavcodec.so
+called_from_lib:libavutil.so

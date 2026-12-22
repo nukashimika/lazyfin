@@ -1,0 +1,112 @@
+/* Subtitles against the fixtures: MEDIA_DIR [BASE_URL HEADER]. Lines show 1-3 s of every 4 s.
+ * By graphics; built and run by run.py. */
+#include "lazyfin_engine.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int failures;
+#define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static uint8_t rgb[640 * 360 * 3], plain[640 * 360 * 3], first[640 * 360 * 3];
+
+/* The last picture that arrives within a short while; 0: none. */
+static int settle(lf_engine *e, uint8_t *to) {
+  int got = 0;
+  for (int i = 0; i < 25; i++) {
+    int w, h;
+    if (lf_video_next(e, rgb, sizeof rgb, &w, &h, 20) == 1) {
+      CHECK(w == 640 && h == 360, "%dx%d", w, h);
+      memcpy(to, rgb, sizeof rgb);
+      got = 1;
+    }
+  }
+  return got;
+}
+
+/* Pixels that differ, in the lower half. */
+static long differ(const uint8_t *a, const uint8_t *b) {
+  long n = 0;
+  for (size_t i = sizeof rgb / 2; i < sizeof rgb; i += 3) n += memcmp(a + i, b + i, 3) != 0;
+  return n;
+}
+
+static void at(lf_engine *e, double seconds) {
+  lf_seek(e, seconds, 0);
+  settle(e, plain);
+}
+
+/* How much track id changes the paused picture at this time. */
+static long effect(lf_engine *e, int id, double seconds, uint8_t *with) {
+  lf_select_track(e, LF_SUBTITLE, 0);
+  at(e, seconds);
+  lf_select_track(e, LF_SUBTITLE, id);
+  if (!settle(e, with)) return 0;
+  return differ(plain, with);
+}
+
+int main(int argc, char **argv) {
+  static char media[600], srt[600], ass[600], gone[600];
+  const char *base = argc > 2 ? argv[2] : argv[1];
+  snprintf(media, sizeof media, "%s/tracks.mkv", base);
+  snprintf(srt, sizeof srt, "%s/external.srt", base);
+  snprintf(ass, sizeof ass, "%s/external.ass", base);
+  snprintf(gone, sizeof gone, "%s/no-such.srt", base);
+  lf_subtitle_source external[] = {{gone, "Gone", "eng"}, {srt, "Text", "fre"}, {ass, "Styled", "ger"}};
+  lf_config c = {.url = media, .auth_header = argc > 3 ? argv[3] : NULL, .speed = 1, .paused = 1,
+                 .video_width = 640, .video_height = 640, .null_audio = 1, .subtitle_track = 0,
+                 .subtitles = external, .subtitle_count = 3};
+  int error;
+  lf_engine *e = lf_open(&c, &error);
+  if (!e) {
+    printf("FAIL: lf_open %d\n", error);
+    return 1;
+  }
+  settle(e, plain);
+
+  lf_track t[16];
+  int n = lf_tracks(e, t, 16);
+  CHECK(n == 10, "%d tracks", n);
+  if (n == 10)
+    CHECK(t[7].kind == LF_SUBTITLE && t[7].id == 5 && !strcmp(t[7].title, "Gone") && t[9].id == 7 &&
+              !strcmp(t[9].title, "Styled") && !strcmp(t[9].language, "ger"), "external tracks after embedded ones");
+
+  int ids[] = {1, 2, 6, 7}; /* embedded SRT and ASS, external SRT and ASS */
+  for (int i = 0; i < 4; i++) {
+    long on = effect(e, ids[i], 2, rgb), off = effect(e, ids[i], 3.5, rgb);
+    CHECK(on > 200, "track %d shows nothing at 2 s (%ld)", ids[i], on);
+    CHECK(off == 0, "track %d still shows at 3.5 s (%ld)", ids[i], off);
+  }
+  CHECK(effect(e, 5, 2, rgb) == 0, "a missing file shows something");
+  CHECK(lf_tracks(e, t, 16) == 10 && t[7].selected, "selection reported");
+
+  /* Reading the same lines again must not stack them. */
+  for (int i = 0; i < 2; i++) {
+    /* ffmpeg indexes no subtitle lines: read this one before seeking into it. */
+    at(e, 8.5);
+    CHECK(effect(e, 1, 10, first) > 200, "embedded at 10 s");
+    effect(e, 1, 2, rgb);
+    at(e, 8.5);
+    effect(e, 1, 10, rgb);
+    CHECK(differ(first, rgb) == 0, "picture at 10 s changed after seeking about");
+  }
+
+  lf_status s;
+  lf_get_status(e, &s);
+  CHECK(s.state == LF_PLAYING, "state %d %s", s.state, s.error);
+  lf_close(e);
+
+  /* Chosen at open, playing: the line appears by itself. */
+  c.paused = 0, c.subtitle_track = 6, c.start = 1.2, c.speed = 1;
+  e = lf_open(&c, &error);
+  settle(e, first);
+  c.subtitle_track = 0;
+  lf_engine *bare = lf_open(&c, &error);
+  settle(bare, plain);
+  CHECK(differ(plain, first) > 200, "subtitle chosen at open");
+  lf_close(bare);
+  lf_close(e);
+  printf("%d failures\n", failures);
+  return failures != 0;
+}

@@ -1,0 +1,323 @@
+/* Video decode, pacing and scaling. */
+#include "video_priv.h"
+
+#include <libavutil/imgutils.h>
+#include <libavutil/mem.h>
+#include <math.h>
+#include <string.h>
+#include <time.h>
+
+static void lock(lf_engine *e) { pthread_mutex_lock(&e->lock); }
+static void unlock(lf_engine *e) { pthread_mutex_unlock(&e->lock); }
+
+/* With the lock held: wait for news, but no longer than this. */
+static void wait_for(lf_engine *e, double seconds) {
+  struct timespec until;
+  clock_gettime(CLOCK_MONOTONIC, &until);
+  long ns = until.tv_nsec + (long)(seconds * 1e9);
+  until.tv_sec += ns / 1000000000L;
+  until.tv_nsec = ns % 1000000000L;
+  pthread_cond_timedwait(&e->changed, &e->lock, &until);
+}
+
+/* ---- Decode thread ------------------------------------------------------ */
+
+typedef struct decoder {
+  AVCodecContext *codec;
+  AVRational time_base;
+  AVFrame *frame;
+  unsigned serial;
+  double skip_until, next_pts, duration;
+} decoder;
+
+static int stream_open(decoder *d, const lf_item *item) {
+  avcodec_free_context(&d->codec);
+  const AVCodec *codec = avcodec_find_decoder(item->par->codec_id);
+  if (!codec || !(d->codec = avcodec_alloc_context3(codec)))
+    return 0;
+  if (avcodec_parameters_to_context(d->codec, item->par) < 0)
+    return 0;
+  d->codec->pkt_timebase = item->time_base;
+  d->codec->thread_count = 0;
+  if (avcodec_open2(d->codec, codec, NULL) < 0)
+    return 0;
+  d->time_base = item->time_base;
+  d->duration = item->par->framerate.num > 0 ? av_q2d(av_inv_q(item->par->framerate)) : 0.04;
+  d->next_pts = d->skip_until;
+  return 1;
+}
+
+/* Put a decoded frame into the ring, waiting for room. */
+static void keep(lf_engine *e, decoder *d) {
+  int64_t ts = d->frame->best_effort_timestamp;
+  double pts = ts == AV_NOPTS_VALUE ? d->next_pts : ts * av_q2d(d->time_base);
+  d->next_pts = pts + d->duration;
+  if (pts + d->duration <= d->skip_until + 0.001)
+    return; /* before the seek target */
+  AVFrame *held = av_frame_alloc();
+  if (!held)
+    return;
+  av_frame_move_ref(held, d->frame);
+  lock(e);
+  while (e->count == LF_PICTURES && !atomic_load(&e->stop) && e->serial == d->serial)
+    wait_for(e, 0.05);
+  if (!atomic_load(&e->stop) && e->serial == d->serial) {
+    e->ring[(e->head + e->count) % LF_PICTURES] = (lf_picture){held, pts, d->serial};
+    e->count++;
+    held = NULL;
+    pthread_cond_broadcast(&e->changed);
+  }
+  unlock(e);
+  av_frame_free(&held);
+}
+
+static void decode(lf_engine *e, decoder *d, const AVPacket *pkt) {
+  if (!d->codec || (avcodec_send_packet(d->codec, pkt) < 0 && pkt))
+    return; /* a damaged packet is skipped */
+  while (!atomic_load(&e->stop) && avcodec_receive_frame(d->codec, d->frame) >= 0) {
+    keep(e, d);
+    av_frame_unref(d->frame);
+  }
+}
+
+void *lf_video_decode(void *arg) {
+  lf_engine *e = arg;
+  decoder d = {.frame = av_frame_alloc()};
+  lf_item item;
+  int r;
+  if (!d.frame) {
+    lock(e);
+    lf_fail(e, "Out of memory");
+    unlock(e);
+    return NULL;
+  }
+  while ((r = lf_queue_pop(e->vq, &item, 100)) != LF_ERR_STOPPED) {
+    if (r != 1)
+      continue;
+    if (item.serial != d.serial) {
+      if (d.codec)
+        avcodec_flush_buffers(d.codec);
+      d.serial = item.serial;
+      d.next_pts = item.skip_until;
+    }
+    d.skip_until = item.skip_until;
+    switch (item.kind) {
+    case LF_ITEM_STREAM:
+      if (!stream_open(&d, &item)) {
+        avcodec_free_context(&d.codec);
+        lock(e);
+        lf_fail(e, "No decoder for this video");
+        unlock(e);
+      }
+      break;
+    case LF_ITEM_PACKET:
+      decode(e, &d, item.pkt);
+      break;
+    case LF_ITEM_EOF:
+      decode(e, &d, NULL);
+      if (d.codec)
+        avcodec_flush_buffers(d.codec); /* a later seek may follow */
+      lock(e);
+      e->decoded_all = d.serial;
+      pthread_cond_broadcast(&e->changed);
+      unlock(e);
+      break;
+    }
+    lf_item_free(&item);
+  }
+  av_frame_free(&d.frame);
+  avcodec_free_context(&d.codec);
+  return NULL;
+}
+
+/* ---- Pacing ------------------------------------------------------------- */
+
+/* With the lock held: move the picture at the head of the ring to current. */
+static void take(lf_engine *e) {
+  lf_picture *p = &e->ring[e->head];
+  av_frame_unref(e->current);
+  av_frame_move_ref(e->current, p->frame);
+  av_frame_free(&p->frame);
+  e->current_pts = p->pts;
+  e->current_serial = p->serial;
+  if (!e->seek_pending)
+    e->position = p->pts;
+  e->head = (e->head + 1) % LF_PICTURES;
+  e->count--;
+  pthread_cond_broadcast(&e->changed); /* room in the ring */
+}
+
+/* Sound has stopped moving the clock although pictures wait: move it ourselves. */
+static int stalled(lf_engine *e, double reading) {
+  int items;
+  size_t bytes;
+  double seconds;
+  if (reading != e->stall_reading && !(isnan(reading) && isnan(e->stall_reading))) {
+    e->stall_reading = reading;
+    e->stall_since = lf_now();
+    return 0;
+  }
+  lf_queue_stats(e->aq, &items, &bytes, &seconds);
+  return items == 0 && lf_now() - e->stall_since > 0.5;
+}
+
+/* With the lock held. 1: current is a new picture; otherwise *due says how long
+ * until looking again is worthwhile. */
+static int advance(lf_engine *e, double *due) {
+  *due = 0.01;
+  while (e->count && e->ring[e->head].serial != e->serial) {
+    av_frame_free(&e->ring[e->head].frame);
+    e->head = (e->head + 1) % LF_PICTURES;
+    e->count--;
+  }
+  if (!e->count || e->seek_pending)
+    return 0;
+  double pts = e->ring[e->head].pts;
+  if (e->current_serial != e->serial) { /* the first one shows at once, even paused */
+    if (!lf_sound(e))
+      lf_clock_set(e->clock, e->serial, pts, e->speed, INFINITY);
+    take(e);
+    return 1;
+  }
+  if (e->paused)
+    return 0;
+  double t = lf_clock_get(e->clock, e->serial);
+  if ((lf_sound(e) && stalled(e, t)) || (!lf_sound(e) && isnan(t))) {
+    lf_clock_set(e->clock, e->serial, pts, e->speed, INFINITY);
+    t = pts;
+  }
+  if (isnan(t))
+    return 0;
+  if (pts > t) {
+    *due = fmin((pts - t) / e->speed, 0.01);
+    return 0;
+  }
+  /* Late pictures are dropped while a newer one is also due. */
+  while (e->count > 1 && e->ring[(e->head + 1) % LF_PICTURES].pts <= t) {
+    av_frame_free(&e->ring[e->head].frame);
+    e->head = (e->head + 1) % LF_PICTURES;
+    e->count--;
+  }
+  take(e);
+  return 1;
+}
+
+/* ---- Scaling ------------------------------------------------------------ */
+
+/* The size a frame is shown at: its display aspect fitted into the box. */
+static void fitted(const AVFrame *f, int turns, int box_w, int box_h, int *width, int *height) {
+  double sar = f->sample_aspect_ratio.num > 0 ? av_q2d(f->sample_aspect_ratio) : 1;
+  double w = f->width * sar, h = f->height;
+  if (turns % 2) {
+    double swap = w;
+    w = h;
+    h = swap;
+  }
+  double scale = box_w >= 2 && box_h >= 2 ? fmin(box_w / w, box_h / h) : 1;
+  *width = (int)fmax(2, lround(w * scale));
+  *height = (int)fmax(2, lround(h * scale));
+}
+
+/* Quarter turns clockwise; w and h are the source's size. */
+static void rotate(const uint8_t *from, int stride, int w, int h, int turns, uint8_t *to) {
+  int out_w = turns % 2 ? h : w, out_h = turns % 2 ? w : h;
+  for (int y = 0; y < out_h; y++)
+    for (int x = 0; x < out_w; x++) {
+      int sx = turns == 1 ? y : turns == 2 ? w - 1 - x : w - 1 - y;
+      int sy = turns == 1 ? h - 1 - x : turns == 2 ? h - 1 - y : x;
+      memcpy(to + 3 * (y * out_w + x), from + sy * stride + 3 * sx, 3);
+    }
+}
+
+static int render(lf_engine *e, const AVFrame *f, int turns, int width, int height, uint8_t *rgb) {
+  int w = turns % 2 ? height : width, h = turns % 2 ? width : height;
+  /* swscale may write past the end of a row: give it room of its own. */
+  int stride = (w * 3 + 127) & ~63;
+  size_t size = (size_t)stride * (size_t)(h + 1);
+  if (size > e->scaled_size) {
+    av_free(e->scaled);
+    e->scaled = av_malloc(size);
+    e->scaled_size = e->scaled ? size : 0;
+    if (!e->scaled)
+      return 0;
+  }
+  e->sws = sws_getCachedContext(e->sws, f->width, f->height, f->format, w, h,
+                                AV_PIX_FMT_RGB24, SWS_BILINEAR, NULL, NULL, NULL);
+  if (!e->sws)
+    return 0;
+  int space = f->colorspace != AVCOL_SPC_UNSPECIFIED ? (int)f->colorspace
+              : f->height >= 720                     ? SWS_CS_ITU709
+                                                     : SWS_CS_ITU601;
+  /* Refused for sources that are RGB already, which need no matrix. */
+  sws_setColorspaceDetails(e->sws, sws_getCoefficients(space), f->color_range == AVCOL_RANGE_JPEG,
+                           sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+  uint8_t *planes[4] = {e->scaled};
+  int strides[4] = {stride};
+  sws_scale(e->sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, planes, strides);
+  if (turns)
+    rotate(e->scaled, stride, w, h, turns, rgb);
+  else
+    for (int y = 0; y < height; y++)
+      memcpy(rgb + (size_t)y * width * 3, e->scaled + (size_t)y * stride, (size_t)width * 3);
+  return 1;
+}
+
+int lf_video_next(lf_engine *e, uint8_t *rgb, size_t capacity,
+                  int *width, int *height, int timeout_ms) {
+  *width = *height = 0;
+  double deadline = lf_now() + timeout_ms / 1000.0;
+  AVFrame *shown = av_frame_alloc();
+  if (!shown)
+    return LF_ERR_MEMORY;
+  int result;
+  lock(e);
+  for (;;) {
+    lf_check_finished(e);
+    if (e->state == LF_ENDED) {
+      result = LF_ERR_STOPPED;
+      break;
+    }
+    double due;
+    int fresh = advance(e, &due);
+    if (fresh || (e->redraw && e->current->buf[0] && e->current_serial == e->serial)) {
+      int turns = e->rotation, w, h;
+      fitted(e->current, turns, e->box_width, e->box_height, &w, &h);
+      if ((size_t)w * (size_t)h * 3 > capacity) {
+        e->redraw = 1; /* for the next call, with room */
+        result = LF_ERR_ARGUMENT;
+        break;
+      }
+      e->redraw = 0;
+      if (av_frame_ref(shown, e->current) < 0) {
+        result = LF_ERR_MEMORY;
+        break;
+      }
+      lf_subs *subs = e->subs;
+      int subtitle = e->subtitle;
+      double pts = e->current_pts;
+      unlock(e);
+      result = render(e, shown, turns, w, h, rgb);
+      av_frame_free(&shown);
+      if (result) {
+        if (subs && subtitle > 0)
+          lf_subs_draw(subs, subtitle - 1, pts, rgb, w, h);
+        *width = w, *height = h;
+        return result;
+      }
+      /* A black picture for ever would say nothing: give up. */
+      lock(e);
+      lf_fail(e, "Cannot convert the picture");
+      unlock(e);
+      return LF_ERR_STOPPED;
+    }
+    double left = deadline - lf_now();
+    if (left <= 0) {
+      result = 0;
+      break;
+    }
+    wait_for(e, fmin(left, due));
+  }
+  unlock(e);
+  av_frame_free(&shown);
+  return result;
+}

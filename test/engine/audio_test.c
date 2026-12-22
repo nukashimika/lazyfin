@@ -1,0 +1,261 @@
+/* Drives cbits/audio.c and clock.c as the engine would. Run by audio_test.py.
+ *
+ *   audio_test CASE DIR            logic, null output, no sound server
+ *   audio_test device FILE         real output: paused until a line on stdin
+ */
+#include "lazyfin_engine.h"
+#include "lf_internal.h"
+
+#include <libavformat/avformat.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static void nap(int ms) {
+  struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+  nanosleep(&t, NULL);
+}
+
+static int queued(lf_queue *q) {
+  int items;
+  size_t bytes;
+  double seconds;
+  lf_queue_stats(q, &items, &bytes, &seconds);
+  return items;
+}
+
+/* ---- demux -------------------------------------------------------------- */
+
+/* Push the first audio stream of `path` from `from` seconds on, then EOF. */
+static void demux(lf_queue *q, const char *path, double from) {
+  AVFormatContext *f = NULL;
+  if (avformat_open_input(&f, path, NULL, NULL) < 0 || avformat_find_stream_info(f, NULL) < 0) {
+    fprintf(stderr, "cannot open %s\n", path);
+    exit(2);
+  }
+  int at = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+  AVStream *s = f->streams[at];
+  lf_item item = {.kind = LF_ITEM_STREAM, .time_base = s->time_base, .skip_until = from};
+  item.par = avcodec_parameters_alloc();
+  avcodec_parameters_copy(item.par, s->codecpar);
+  lf_queue_push(q, item);
+  if (from > 0)
+    avformat_seek_file(f, -1, INT64_MIN, (int64_t)(from * AV_TIME_BASE), (int64_t)(from * AV_TIME_BASE), 0);
+  AVPacket *p = av_packet_alloc();
+  while (av_read_frame(f, p) >= 0) {
+    if (p->stream_index == at) {
+      lf_item packet = {.kind = LF_ITEM_PACKET, .time_base = s->time_base, .skip_until = from};
+      packet.pkt = av_packet_clone(p);
+      if (f->start_time != AV_NOPTS_VALUE && packet.pkt->pts != AV_NOPTS_VALUE) {
+        int64_t zero = av_rescale_q(f->start_time, AV_TIME_BASE_Q, s->time_base);
+        packet.pkt->pts -= zero;
+        packet.pkt->dts -= zero;
+      }
+      lf_queue_push(q, packet);
+    }
+    av_packet_unref(p);
+  }
+  lf_queue_push(q, (lf_item){.kind = LF_ITEM_EOF, .time_base = s->time_base, .skip_until = from});
+  av_packet_free(&p);
+  avformat_close_input(&f);
+}
+
+/* ---- cases -------------------------------------------------------------- */
+
+static double mono(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static int failures;
+
+static void expect(int ok, const char *what, double got) {
+  printf("  %s %s (%.3f)\n", ok ? "ok  " : "FAIL", what, got);
+  failures += !ok;
+}
+
+static void near(const char *what, double got, double want, double slack) {
+  expect(fabs(got - want) <= slack, what, got);
+}
+
+typedef struct {
+  lf_queue *q;
+  lf_clock *clock;
+  lf_audio *audio;
+} rig;
+
+static void up(rig *r, int null_output) {
+  memset(r, 0, sizeof *r);
+  r->q = lf_queue_new();
+  r->clock = lf_clock_new();
+  r->audio = r->q && r->clock ? lf_audio_open(r->q, r->clock, null_output) : NULL;
+  if (!r->audio) {
+    printf("  FAIL no audio pipeline\n");
+    exit(1);
+  }
+}
+
+static double down(rig *r) {
+  lf_queue_abort(r->q);
+  double t = mono();
+  lf_audio_close(r->audio);
+  t = mono() - t;
+  lf_clock_free(r->clock);
+  lf_queue_free(r->q);
+  return t;
+}
+
+/* Seconds until drained, or -1 after `limit`. */
+static double until_drained(rig *r, unsigned serial, double limit) {
+  double t = mono();
+  while (!lf_audio_drained(r->audio, serial)) {
+    if (mono() - t > limit)
+      return -1;
+    nap(5);
+  }
+  return mono() - t;
+}
+
+static void cases(const char *name, const char *dir) {
+  char path[1024];
+  rig r;
+#define FIXTURE(f) (snprintf(path, sizeof path, "%s/%s", dir, f), path)
+  if (!strcmp(name, "clock")) { /* real time, pause, resume */
+    up(&r, 1);
+    expect(isnan(lf_clock_get(r.clock, 0)), "no reading before sound", 0);
+    demux(r.q, FIXTURE("sync.mkv"), 0);
+    nap(1000);
+    near("after 1 s", lf_clock_get(r.clock, 0), 1, 0.08);
+    lf_audio_set_paused(r.audio, 1);
+    double at = lf_clock_get(r.clock, 0);
+    nap(500);
+    near("frozen while paused", lf_clock_get(r.clock, 0), at, 0.001);
+    lf_audio_set_paused(r.audio, 0);
+    nap(1000);
+    near("resumes where it was", lf_clock_get(r.clock, 0), at + 1, 0.15);
+    near("close while playing", down(&r), 0, 0.2);
+  } else if (!strcmp(name, "late")) { /* audio starting at 2 s must not move time */
+    up(&r, 1);
+    demux(r.q, FIXTURE("late-audio.mkv"), 0);
+    nap(1000);
+    near("clock during the leading gap", lf_clock_get(r.clock, 0), 1, 0.08);
+    down(&r);
+  } else if (!strcmp(name, "speed")) {
+    const double speeds[] = {0.25, 1.5, 4};
+    for (int i = 0; i < 3; i++) {
+      up(&r, 1);
+      lf_audio_set_speed(r.audio, speeds[i]);
+      demux(r.q, FIXTURE("sync.mkv"), 0);
+      nap(500);
+      double a = lf_clock_get(r.clock, 0), t = mono();
+      nap(2000);
+      near("media seconds per second", (lf_clock_get(r.clock, 0) - a) / (mono() - t), speeds[i], 0.05 * speeds[i]);
+      down(&r);
+    }
+  } else if (!strcmp(name, "end")) { /* 20 s at 4x: drained on time, clock then runs on */
+    up(&r, 1);
+    lf_audio_set_speed(r.audio, 4);
+    demux(r.q, FIXTURE("sync.mkv"), 0);
+    near("drained after", until_drained(&r, 0, 8), 5, 0.3);
+    near("clock at the end", lf_clock_get(r.clock, 0), 20, 0.3);
+    double a = lf_clock_get(r.clock, 0);
+    nap(500);
+    near("keeps running after the sound ends", lf_clock_get(r.clock, 0) - a, 2, 0.2);
+    down(&r);
+  } else if (!strcmp(name, "seek")) {
+    up(&r, 1);
+    demux(r.q, FIXTURE("sync.mkv"), 0);
+    nap(500);
+    lf_queue_flush(r.q, 1);
+    expect(isnan(lf_clock_get(r.clock, 1)), "no reading for the new serial yet", 0);
+    demux(r.q, FIXTURE("sync.mkv"), 10);
+    nap(500);
+    near("0.5 s after seeking to 10", lf_clock_get(r.clock, 1), 10.5, 0.1);
+    lf_audio_set_paused(r.audio, 1);
+    lf_queue_flush(r.q, 2);
+    demux(r.q, FIXTURE("sync.mkv"), 4);
+    nap(300);
+    expect(isnan(lf_clock_get(r.clock, 2)), "paused seek plays nothing", 0);
+    lf_audio_set_paused(r.audio, 0);
+    nap(500);
+    near("0.5 s after resuming at 4", lf_clock_get(r.clock, 2), 4.5, 0.1);
+    lf_queue_flush(r.q, 3); /* past the end of the sound */
+    demux(r.q, FIXTURE("short-audio.mkv"), 15);
+    expect(until_drained(&r, 3, 1) >= 0, "seek past the audio drains", 0);
+    near("and the clock starts at the target", lf_clock_get(r.clock, 3), 15, 0.5);
+    down(&r);
+  } else if (!strcmp(name, "change")) { /* 44.1k mono to 48k stereo */
+    up(&r, 1);
+    lf_audio_set_speed(r.audio, 2);
+    demux(r.q, FIXTURE("change.ts"), 0);
+    double took = until_drained(&r, 0, 9);
+    near("10 s of media at 2x", took, 5, 0.4);
+    expect(!lf_audio_failed(r.audio), "no failure", 0);
+    down(&r);
+  } else if (!strcmp(name, "broken")) { /* no decoder: consume, do not stall */
+    up(&r, 1);
+    lf_item item = {.kind = LF_ITEM_STREAM, .time_base = {1, 1000}};
+    item.par = avcodec_parameters_alloc();
+    item.par->codec_type = AVMEDIA_TYPE_AUDIO;
+    item.par->codec_id = AV_CODEC_ID_NONE;
+    lf_queue_push(r.q, item);
+    for (int i = 0; i < 100; i++) {
+      lf_item p = {.kind = LF_ITEM_PACKET, .time_base = {1, 1000}};
+      p.pkt = av_packet_alloc();
+      lf_queue_push(r.q, p);
+    }
+    nap(1500);
+    expect(lf_audio_failed(r.audio), "reports failure", 0);
+    expect(queued(r.q) == 0, "queue consumed", queued(r.q));
+    down(&r);
+  } else if (!strcmp(name, "noserver")) { /* run with PULSE_SERVER pointing nowhere */
+    up(&r, 0);
+    demux(r.q, FIXTURE("sync.mkv"), 0);
+    nap(1000);
+    expect(lf_audio_failed(r.audio), "reports failure", 0);
+    expect(isnan(lf_clock_get(r.clock, 0)), "leaves the clock to the video", 0);
+    near("close", down(&r), 0, 0.2);
+  } else {
+    expect(0, "unknown case", 0);
+  }
+}
+
+/* Starts paused; on a line from stdin plays, printing "<unix time> <clock>". */
+static void device(const char *path, int volume) {
+  rig r;
+  up(&r, 0);
+  lf_audio_set_paused(r.audio, 1);
+  lf_audio_set_volume(r.audio, volume);
+  demux(r.q, path, 0);
+  nap(500);
+  if (lf_audio_failed(r.audio))
+    exit(1);
+  puts("ready");
+  fflush(stdout);
+  if (getchar() == EOF) /* the caller did not like where the stream is */
+    exit(1);
+  lf_audio_set_paused(r.audio, 0);
+  for (int i = 0; i < 350; i++) {
+    double c = lf_clock_get(r.clock, 0);
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    if (!isnan(c))
+      printf("%.6f %.6f\n", (double)t.tv_sec + (double)t.tv_nsec / 1e9, c);
+    nap(20);
+  }
+  near("close while playing", down(&r), 0, 0.2);
+}
+
+int main(int argc, char **argv) {
+  av_log_set_level(AV_LOG_QUIET);
+  if (argc < 3)
+    return 2;
+  if (!strcmp(argv[1], "device"))
+    device(argv[2], argc > 3 ? atoi(argv[3]) : 100);
+  else
+    cases(argv[1], argv[2]);
+  return failures != 0;
+}

@@ -15,6 +15,8 @@ module Terminal.Graphics
   , Frame (..)
   , setVideo
   , showFrame
+  , showPixels
+  , videoBox
   , endVideo
   , renderSize
   , setSize
@@ -237,48 +239,68 @@ showFrame screen f = withMVar (lock screen) $ \_ -> do
   v <- readIORef (video screen)
   let mpvObject = if fShared f then decodeName (fData f) else Nothing
       v' = v{shmName = mpvObject <|> shmName v}
+      size = (fWidth f, fHeight f)
   case region v of
     -- Not on screen: dropped.
     Nothing -> writeIORef (video screen) v'
-    Just area -> do
-      pixels <- case mpvObject of
-        Nothing -> pure (if fShared f then Nothing else Just (fData f))
-        Just path -> do
-          -- The terminal unlinks what it has read, so an old copy still there means
-          -- it is behind: drop this frame rather than take that one from under it.
-          oldest <- ("/dev/shm/" <>) <$> ownName (copies v - kept)
-          behind <- doesFileExist oldest
-          raw <- if behind && held v < patience
-            then pure Nothing
-            else (Just <$> BS.readFile path) `catch` \(_ :: IOException) -> pure Nothing
-          case raw of
-            -- A short read means mpv was between frames.
-            Just bytes | BS.length bytes >= fWidth f * fHeight f * 3 -> do
-              name <- ownName (copies v)
-              -- Only there if the terminal never will read it; this bounds what piles up.
-              remove oldest
-              let path' = "/dev/shm/" <> name
-              try (BS.writeFile path' bytes) >>= \case
-                -- No room: drop the frame rather than stop the video.
-                Left (_ :: IOException) -> Nothing <$ remove path'
-                Right () -> pure (Just (B64.encode (B.pack ('/' : name))))
-            _ -> pure Nothing
-      case pixels of
-        Nothing -> writeIORef (video screen) v'{held = held v + 1}
-        Just payload -> do
-          let next = if fmap fst (shown v) == Just 1 then 2 else 1
-              size = (fWidth f, fHeight f)
-              header geometry =
-                "a=T,f=24,s=" <> n (fWidth f) <> ",v=" <> n (fHeight f) <> ",i=" <> n next <> ",p=1,q=2," <> geometry
-                  <> (if fShared f then ",t=s" else "")
-              send geometry
-                | fShared f = apc (header geometry) payload
-                | otherwise = chunked (header geometry) payload
-              old = maybe "" (\(i, _) -> apc ("a=d,d=i,i=" <> n i <> ",q=2") "") (shown v)
-          writeAll (positioned (screenInfo screen) area size send <> old)
-          writeIORef (video screen) v'{shown = Just (next, size), copies = copies v + 1, held = 0}
+    Just area -> case mpvObject of
+      Nothing
+        | fShared f -> drop' v'
+        | otherwise -> transmit screen v' area size False (fData f)
+      Just path ->
+        share v' (fWidth f * fHeight f * 3) ((Just <$> BS.readFile path) `catch` \(_ :: IOException) -> pure Nothing)
+          >>= maybe (drop' v') (transmit screen v' area size True)
   where
+    drop' v = writeIORef (video screen) v{held = held v + 1}
     decodeName = either (const Nothing) (Just . ("/dev/shm" <>) . B.unpack) . B64.decode
+
+-- | Show a picture of our own making: width and height, then packed RGB24.
+showPixels :: Screen -> (Int, Int) -> BS.ByteString -> IO ()
+showPixels screen size@(w, h) rgb = withMVar (lock screen) $ \_ -> do
+  v <- readIORef (video screen)
+  forM_ (region v) $ \area ->
+    if sharedMemory (screenInfo screen)
+      then
+        share v (w * h * 3) (pure (Just rgb))
+          >>= maybe (writeIORef (video screen) v{held = held v + 1}) (transmit screen v area size True)
+      else transmit screen v area size False (B64.encode rgb)
+
+{- | Copy pixels into a shared object of our own and give its encoded name.
+Nothing: drop this frame. The pixels are only fetched if they can be taken.
+-}
+share :: Video -> Int -> IO (Maybe BS.ByteString) -> IO (Maybe B.ByteString)
+share v expected fetch = do
+  -- The terminal unlinks what it has read, so an old copy still there means
+  -- it is behind: drop this frame rather than take that one from under it.
+  oldest <- ("/dev/shm/" <>) <$> ownName (copies v - kept)
+  behind <- doesFileExist oldest
+  raw <- if behind && held v < patience then pure Nothing else fetch
+  case raw of
+    -- A short read means mpv was between frames.
+    Just bytes | BS.length bytes >= expected -> do
+      name <- ownName (copies v)
+      -- Only there if the terminal never will read it; this bounds what piles up.
+      remove oldest
+      let path = "/dev/shm/" <> name
+      try (BS.writeFile path bytes) >>= \case
+        -- No room: drop the frame rather than stop the video.
+        Left (_ :: IOException) -> Nothing <$ remove path
+        Right () -> pure (Just (B64.encode (B.pack ('/' : name))))
+    _ -> pure Nothing
+
+-- | Send a frame to the image that is not on screen, then remove the other.
+transmit :: Screen -> Video -> Rect -> (Int, Int) -> Bool -> B.ByteString -> IO ()
+transmit screen v area size@(w, h) shared payload = do
+  let next = if fmap fst (shown v) == Just 1 then 2 else 1
+      header geometry =
+        "a=T,f=24,s=" <> n w <> ",v=" <> n h <> ",i=" <> n next <> ",p=1,q=2," <> geometry
+          <> (if shared then ",t=s" else "")
+      send geometry
+        | shared = apc (header geometry) payload
+        | otherwise = chunked (header geometry) payload
+      old = maybe "" (\(i, _) -> apc ("a=d,d=i,i=" <> n i <> ",q=2") "") (shown v)
+  writeAll (positioned (screenInfo screen) area size send <> old)
+  writeIORef (video screen) v{shown = Just (next, size), copies = copies v + 1, held = 0}
 
 -- | How many of our shared objects may exist at once.
 kept :: Int
@@ -318,12 +340,18 @@ renderSize info (cols, rows) = (even' width, even' (min (scaled h) (width * 3 `d
     scaled v = round (fromIntegral v * shrink)
     even' v = max 2 (v - v `mod` 2)
 
+-- | The pixel size to render video at, leaving two rows for the controls.
+videoBox :: Screen -> IO (Int, Int)
+videoBox screen = do
+  (cols, rows) <- readIORef (cells screen)
+  pure (renderSize (screenInfo screen) (cols, max 1 (rows - 2)))
+
 -- | What makes mpv render for this terminal, into its standard output.
 videoArgs :: Screen -> IO [String]
 videoArgs screen = do
   (cols, rows) <- readIORef (cells screen)
+  (w, h) <- videoBox screen
   let info = screenInfo screen
-      (w, h) = renderSize info (cols, max 1 (rows - 2))
   pure
     [ "--vo=kitty"
     , "--vo-kitty-use-shm=" <> (if sharedMemory info then "yes" else "no")

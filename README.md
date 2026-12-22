@@ -6,6 +6,13 @@ Keyboard-first Jellyfin client for the terminal. Haskell, Brick, mpv.
 
 Needs GHC 9.10, Cabal, mpv built with the `kitty` video output, and Ghostty or kitty.
 
+The native engine (in development, mpv still does playback) also needs, to build, a C compiler, `pkg-config` and the
+development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`),
+`libpulse` and `libass`; on Arch and Artix that is `ffmpeg libpulse libass pkgconf`. At run time it needs the same
+libraries and a PulseAudio server (or `pipewire-pulse`). Built against FFmpeg 9.1, libpulse 17.0 and libass 0.17.5;
+older versions are untried. The libraries are linked dynamically; a distributed binary must meet their licences
+(FFmpeg is LGPL or GPL depending on how it was built).
+
     cabal run lazyfin               # your server
     cabal run lazyfin -- --demo     # no server; test clips go in ~/.cache/lazyfin (9 MB)
     cabal run lazyfin -- --window   # play in mpv's own window instead
@@ -35,8 +42,15 @@ Don't pass `--include` with your whole `mpv.conf`; that brings the problem back.
 
 ## Testing
 
-    scripts/ci.sh              # build with warnings as errors, then tests
+    scripts/ci.sh              # build with warnings as errors (C and Haskell), then tests
+    SANITIZE=1 scripts/ci.sh   # the same with AddressSanitizer and UBSan in the C code cabal builds
     test/e2e/e2e.sh check      # play in Ghostty on a virtual display against a fake server
+
+`scripts/ci.sh` also runs the C engine checks in [test/engine](test/engine/README.md), which always use sanitizers and
+need Python 3 and the `ffmpeg` command.
+
+Cabal does not recompile C objects or `.hsc` output when only a header in `cbits/` changes. `scripts/ci.sh` always
+does; after a plain `cabal build`, delete `build/cbits` and the generated `build/Playback/Native.hs` in the build directory.
 
 ## Layout
 
@@ -44,7 +58,8 @@ Don't pass `--include` with your whole `mpv.conf`; that brings the problem back.
 |---|---|
 | `src/Core/` | Shared types (`Backend`, `Player`) and report glue (`Session`) |
 | `src/Jellyfin/` | HTTP client, config, mock |
-| `src/Playback/` | mpv over JSON IPC, mock |
+| `src/Playback/` | mpv over JSON IPC, native engine binding, mock |
+| `cbits/` | Native engine in C ([architecture](ARCHITECTURE.md)) |
 | `src/Terminal/` | Kitty graphics: detection, video frames, images, sharing output with Vty |
 | `src/UI/` | Brick interface ([design](docs/DESIGN.md)) |
 

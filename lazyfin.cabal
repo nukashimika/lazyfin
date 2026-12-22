@@ -3,7 +3,19 @@ name:          lazyfin
 version:       0.1.0.0
 synopsis:      Keyboard-driven Jellyfin terminal client
 build-type:    Simple
-extra-source-files: fixtures/*.json
+extra-source-files:
+  fixtures/*.json
+  cbits/*.h
+
+flag werror-c
+  description: Fail the build on C warnings (set by scripts/ci.sh)
+  default:     False
+  manual:      True
+
+flag sanitize
+  description: Build the C engine with AddressSanitizer and UBSan
+  default:     False
+  manual:      True
 
 common shared
   default-language:   GHC2021
@@ -53,6 +65,7 @@ library
     Jellyfin.Wire
     Playback.Mock
     Playback.Mpv
+    Playback.Native
     Playback.Protocol
     Terminal.Graphics
     UI.App
@@ -70,6 +83,30 @@ library
     UI.SignIn
     UI.State
     UI.Theme
+  c-sources:
+    cbits/audio.c
+    cbits/clock.c
+    cbits/engine.c
+    cbits/net.c
+    cbits/queue.c
+    cbits/subtitle.c
+    cbits/video.c
+  include-dirs:   cbits
+  cc-options:     -std=c11 -D_GNU_SOURCE -Wall -Wextra -pthread
+  if flag(werror-c)
+    cc-options:   -Werror
+  if flag(sanitize)
+    cc-options:   -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+    ld-options:   -fsanitize=address,undefined
+  pkgconfig-depends:
+    , libass
+    , libavcodec
+    , libavfilter
+    , libavformat
+    , libavutil
+    , libpulse
+    , libswresample
+    , libswscale
 
 executable lazyfin
   import:         shared
@@ -77,6 +114,8 @@ executable lazyfin
   main-is:        Main.hs
   ghc-options:    -threaded
   build-depends:  lazyfin
+  if flag(sanitize)
+    ghc-options:  -optl-fsanitize=address,undefined
 
 test-suite spec
   import:         shared
@@ -86,6 +125,7 @@ test-suite spec
   other-modules:
     GraphicsSpec
     JellyfinSpec
+    NativeSpec
     PlaybackSpec
     QueueSpec
     SessionSpec
@@ -95,3 +135,5 @@ test-suite spec
   build-tool-depends: hspec-discover:hspec-discover
   ghc-options:    -threaded
   build-depends:  lazyfin, hspec, QuickCheck
+  if flag(sanitize)
+    ghc-options:  -optl-fsanitize=address,undefined

@@ -140,6 +140,39 @@ spec = do
     renderSize info (240, 65) `shouldBe` (1280, 692)
     renderSize info{sharedMemory = False} (60, 60) `shouldBe` (480, 360)
 
+  it "shows our own pixels through shared memory, and only when there is a picture area" $ do
+    pid <- show <$> getProcessID
+    let copy = "/dev/shm/lazyfin-" <> pid <> "-0"
+    screen <- newScreen (Info 8 16 True True)
+    writingTo "/dev/null" (showPixels screen (2, 1) "rgbRGB")
+    doesFileExist copy `shouldReturn` False
+    flip finally (removePathForcibly copy) $ do
+      writingTo "/dev/null" $ do
+        setVideo screen (Just (Rect 0 0 10 5))
+        showPixels screen (2, 1) "rgbRGB"
+      B.readFile copy `shouldReturn` "rgbRGB"
+
+  it "sends our own pixels inline without shared memory" $ do
+    screen <- newScreen (Info 8 16 False True)
+    let out = "/tmp/lazyfin-graphics-spec"
+    writeFile out ""
+    writingTo out $ do
+      setVideo screen (Just (Rect 0 0 10 5))
+      showPixels screen (2, 1) "rgbRGB"
+    sent <- B.readFile out
+    removeFile out
+    sent `shouldSatisfy` B.isInfixOf "s=2,v=1,"
+    sent `shouldSatisfy` B.isInfixOf (B64.encode "rgbRGB")
+    sent `shouldSatisfy` (not . B.isInfixOf "t=s")
+
+  it "renders video two rows short of the terminal" $ do
+    let info = Info 8 16 True True
+    screen <- newScreen info
+    setSize screen (80, 24)
+    videoBox screen `shouldReturn` renderSize info (80, 22)
+    setSize screen (80, 1)
+    videoBox screen `shouldReturn` renderSize info (80, 1)
+
   it "deletes the posters it still holds when it leaves" $ do
     screen <- newScreen (Info 8 16 True True)
     let out = "/tmp/lazyfin-graphics-spec"

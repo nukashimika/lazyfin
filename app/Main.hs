@@ -14,6 +14,7 @@ import Jellyfin.Client (newBackend)
 import Jellyfin.Mock (mockBackend)
 import Playback.Mock (startMock)
 import Playback.Mpv
+import Playback.Native
 import qualified Terminal.Graphics as Graphics
 import UI.App (runUI)
 
@@ -25,12 +26,25 @@ main = do
   if all (`elem` ["--demo", "--window"]) args then pure () else die "usage: lazyfin [--demo] [--window]"
   screen <- Graphics.detect >>= traverse Graphics.newScreen
   extra <- maybe [] words <$> lookupEnv "LAZYFIN_MPV_ARGS"
+  -- The native engine is opt-in until it is accepted; it has no window yet, so
+  -- --window stays with mpv.
+  native <- (== Just "native") <$> lookupEnv "LAZYFIN_ENGINE"
+  hardware <- (/= Just "no") <$> lookupEnv "LAZYFIN_HWDEC"
+  silent <- (== Just "null") <$> lookupEnv "LAZYFIN_AUDIO" -- tests: no sound server
   let inside = if window then Nothing else screen
       sink s = VideoOut (Graphics.videoArgs s) (Graphics.showFrame s) (Graphics.endVideo s)
       mpv = startMpvWith defaultMpvConfig{extraArgs = extra, videoOut = sink <$> inside}
+      pictures s =
+        Sink
+          (Graphics.videoBox s)
+          (\(Poster w h rgb) -> Graphics.showPixels s (w, h) rgb)
+          (Graphics.endVideo s)
+      engine
+        | native && not window = startNativeWith (NativeConfig (pictures <$> inside) hardware silent)
+        | otherwise = mpv
       -- Never open a window unasked: without graphics only sound plays.
       player request
-        | window || playAudioOnly request || isJust inside = mpv request
+        | window || playAudioOnly request || isJust inside = engine request
         | otherwise = refuse request
   backend <- if demo then mockBackend else newBackend
   main' <- myThreadId

@@ -1,0 +1,101 @@
+/* The engine object, shared by engine.c and video.c (owner `graphics`). */
+#ifndef LF_VIDEO_PRIV_H
+#define LF_VIDEO_PRIV_H
+
+#include "lazyfin_engine.h"
+#include "lf_internal.h"
+#include "lf_net.h"
+
+#include <libavformat/avformat.h>
+#include <libswscale/swscale.h>
+#include <pthread.h>
+#include <stdatomic.h>
+
+#define LF_PICTURES 4
+
+typedef struct lf_picture {
+  AVFrame *frame;
+  double pts;
+  unsigned serial;
+} lf_picture;
+
+/* Text subtitles (subtitle.c). Slots count from 0 in track id order. Feeding is
+ * for one thread; drawing may run beside it. */
+typedef struct lf_subs lf_subs;
+lf_subs *lf_subs_new(int count);
+void lf_subs_free(lf_subs *s); /* NULL is ok */
+void lf_subs_font(lf_subs *s, const char *name, const uint8_t *data, int size);
+/* An embedded track; ignored unless it is text. */
+void lf_subs_open(lf_subs *s, int slot, const AVCodecParameters *par, AVRational time_base);
+/* 1: the packet added a line that is visible at `showing` seconds. */
+int lf_subs_feed(lf_subs *s, int slot, const AVPacket *pkt, double showing);
+/* An external file, read whole. On failure the slot stays empty. */
+void lf_subs_load(lf_subs *s, int slot, struct lf_net *net, const char *url, AVIOInterruptCB interrupt);
+void lf_subs_draw(lf_subs *s, int slot, double seconds, uint8_t *rgb, int width, int height);
+
+struct lf_engine {
+  /* Fixed by lf_open. */
+  char *url;
+  struct lf_net *net;
+  int audio_only, want_audio;
+  double start;
+  lf_queue *vq, *aq;
+  lf_clock *clock;
+  lf_audio *audio;
+  lf_subtitle_source *external; /* our copies */
+  int external_count;
+  pthread_t demux, decode;
+  int demux_started, decode_started;
+  atomic_int stop;
+
+  /* Everything below is guarded by lock; changed is broadcast on news. */
+  pthread_mutex_t lock;
+  pthread_cond_t changed;
+  int state, end_reason;
+  char error[160];
+  double duration;
+  double position; /* what to report while the clock cannot say */
+  int paused, muted, volume;
+  double speed;
+  unsigned serial;
+  int seek_pending, track_pending;
+  double seek_target;
+  lf_track *tracks;
+  int track_count;
+  unsigned tracks_revision;
+  double *chapters;
+  int chapter_count;
+
+  lf_subs *subs;          /* NULL until the tracks are known */
+  int subtitle;           /* selected id; 0: off; -1: not yet decided */
+  int embedded_subtitles; /* their slots come first */
+
+  int has_video, has_audio; /* streams being decoded */
+  int rotation;             /* quarter turns clockwise */
+  unsigned read_all;        /* serial for which the input is exhausted */
+  unsigned decoded_all;     /* serial for which the video decoder drained */
+  int cut_short;            /* the input ended before the media did */
+
+  lf_picture ring[LF_PICTURES];
+  int head, count;
+  AVFrame *current; /* the picture last handed out */
+  double current_pts;
+  unsigned current_serial;
+  int box_width, box_height, redraw;
+  double stall_reading, stall_since;
+
+  /* The lf_video_next thread only. */
+  struct SwsContext *sws;
+  uint8_t *scaled;
+  size_t scaled_size;
+};
+
+double lf_now(void);
+/* The next three need the lock. */
+void lf_fail(lf_engine *e, const char *message);
+void lf_check_finished(lf_engine *e);
+void lf_drop_pictures(lf_engine *e);
+int lf_sound(lf_engine *e); /* audio is playing and drives the clock */
+void *lf_video_decode(void *engine);
+
+#endif
