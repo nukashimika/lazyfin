@@ -27,6 +27,7 @@ import Jellyfin.Wire
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
 import Network.WebSockets qualified as WS
+import Playback.Mpv
 import System.Directory
 import System.FilePath ((</>))
 import System.Posix.Files (fileMode, getFileStatus, intersectFileModes)
@@ -288,6 +289,21 @@ spec = describe "Jellyfin" $ do
     asked "GET /Items/series/Images/Primary" `shouldBe` 1
     asked "GET /Items/bare/Images/Primary" `shouldBe` 1
     filter ("/Images/" `isInfixOf`) requests `shouldSatisfy` all (not . ("fixture-token" `isInfixOf`) . takeWhile (/= '\r'))
+
+  -- Real mpv, no window: the demo must play on from the resume point at once.
+  it "mock: a resumed film is running within two seconds" $ do
+    backend <- mockBackend
+    Right resumable <- resumeItems backend
+    film : _ <- pure [i | i <- resumable, itemName i == "Paper Lanterns"]
+    Right (request, _) <- preparePlayback backend film defaultOptions
+    running <- newEmptyMVar
+    player <- startMpvWith defaultMpvConfig {extraArgs = ["--vo=null", "--ao=null"]} request $ \case
+      -- A second past the start: the status at load already claims the start itself.
+      Status s | statusPosition s >= playStart request + 1 -> () <$ tryPutMVar running (statusPosition s)
+      _ -> pure ()
+    reached <- timeout 3000000 (takeMVar running) `finally` (playerCommand player Quit >> playerWait player)
+    playStart request `shouldBe` 1260
+    reached `shouldSatisfy` maybe False (< 1270)
 
   it "mock: fills a dashboard and draws distinct artwork, sometimes none" $ do
     backend <- mockBackend

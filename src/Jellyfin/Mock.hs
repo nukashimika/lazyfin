@@ -135,7 +135,7 @@ mockRequest prefs options it start =
     { playUrl =
         if song
           then "av://lavfi:sine=frequency=440:duration=180"
-          else "av://lavfi:testsrc=duration=600:size=640x360:rate=25"
+          else "av://lavfi:testsrc=duration=600:size=640x360:rate=25" <> skip
     , playAuthHeader = Secret "Authorization: mock"
     , playStart = start
     , playTitle = displayTitle it
@@ -149,6 +149,11 @@ mockRequest prefs options it start =
     }
   where
     song = itemKind it == Song
+    -- The generated picture cannot be seeked: mpv would draw every frame up to
+    -- the resume point. Jump the clock there after the first one instead.
+    skip
+      | start > 0 = ",setpts='if(eq(N,0),0,PTS+" <> T.pack (show (floor start :: Int)) <> "/TB)'"
+      | otherwise = ""
 
 mockChapters :: [Chapter]
 mockChapters = [Chapter "Opening" 0, Chapter "The crossing" 120, Chapter "Harbour" 330, Chapter "Credits" 540]
