@@ -114,4 +114,46 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| D1 S1 S2 S3 S4 S5 S6 S7 S8 T2 D6 | D4 | D3 D5 | T1 S9 D2 | | |
+| S3 S4 S6 S7 S8 T2 D6 | | D1 S1 S2 S5 | | | T1 S9 D2 D3 D4 D5 |
+
+D6 also covers: a stuck mpv is sent SIGTERM but never SIGKILL.
+
+## Sprint 0 review
+
+Goal: a repeatable, safe way to prove things work. **Met.**
+
+| Item | Demonstrated |
+|---|---|
+| S9 | `scripts/ci.sh`: warnings are errors, 96 tests pass |
+| T1 | `test/e2e/e2e.sh check`: 30 fps on screen, 0 of 17 blank samples; fails (0 fps, 17 of 17 blank, exit 1) with video disabled |
+| D2 | Real mpv with a hostile configuration opens no socket and runs no script |
+| D3–D5 | Tests that failed first now pass. Not tried by hand in a real terminal |
+
+Not demonstrated: anything against a real Jellyfin server, on real graphics hardware, or in kitty.
+
+## Sprint 0 retrospective
+
+| Agent | Start | Stop | Continue |
+|---|---|---|---|
+| `main` | Reviewing a fix's escape routes, not just its diff | Writing checks without seeing them fail | Committing one reviewed item at a time |
+| `graphics` | Writing the failing test first, with a fake for the awkward part | Spawning subagents; building on `/home` | Reviews with a concrete failure and `file:line` |
+| `audio` | Checking free disk; a `/tmp` build directory each | Judging the shared tree while others are mid test-first | Testing a fix adversarially |
+| `owner` | Checking free disk before building | Full shared-tree runs to judge one change | Stubs that reproduce current behaviour, so tests fail first |
+
+**Actions for Sprint 1** (also in `CLAUDE.md`): build under `/tmp`; check `df /home` before building; judge a change on
+committed code plus its own files; see each new check fail before trusting it.
+
+## Metrics
+
+| Measure | Sprint 0 |
+|---|---|
+| Points committed / completed (velocity) | 6 / 6 |
+| Burndown / burnup of the 40 planned points | 34 left / 6 done |
+| Cycle time, start of work to commit | S9 about 4 min, T1 about 7 min, defects about 6–13 min (commit timestamps) |
+| Stories marked blocked | 0 |
+| Impediments | `/home` filled up (47 MB free); builds moved to `/tmp` |
+| Defects found by review and fixed | 4 (D2–D5), all in code written before Scrum |
+| Defects escaping a Done item | 0 so far |
+| Changes rejected in review | 2 (D2's first fix, T1's first version) |
+| Integration failures after commit | 0 |
+| Technical debt logged | D6 |

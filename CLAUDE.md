@@ -12,10 +12,12 @@ Four agents: `main` (Scrum Master, playback), `graphics` (rendering), `audio` (s
 - Only `main` commits (small, one story each); never push. Do not spawn further agents.
 
 ## Build
-All Cabal state stays in the project. Use your own builddir to avoid clashing:
+All Cabal state stays in the project, but build directories go under `/tmp` (`/home` is nearly full: check `df` first):
 
-    CABAL_DIR="$PWD/.cabal-home" cabal build --builddir=dist-newstyle/<name> all
-    CABAL_DIR="$PWD/.cabal-home" cabal test  --builddir=dist-newstyle/<name>
+    CABAL_DIR="$PWD/.cabal-home" cabal build --builddir=/tmp/<you>-build all
+    CABAL_DIR="$PWD/.cabal-home" cabal test  --builddir=/tmp/<you>-build
+
+Judge your change on committed code plus your own files. See each new check fail before trusting it.
 
 Temporary files go in the session scratchpad or /tmp. Never write elsewhere outside the project.
 
