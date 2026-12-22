@@ -70,11 +70,13 @@ data Rect = Rect {rLeft, rTop, rCols, rRows :: Int}
 data Frame = Frame {fWidth, fHeight :: Int, fShared :: Bool, fData :: B.ByteString}
   deriving stock (Eq, Show)
 
+-- Strict: a field left unevaluated refers to the record before it, and so on
+-- back to the first frame.
 data Video = Video
-  { region :: Maybe Rect
-  , shown :: Maybe (Int, (Int, Int)) -- ^ the image on screen and its pixel size
-  , copies :: Int -- ^ shared objects made so far
-  , shmName :: Maybe FilePath
+  { region :: !(Maybe Rect)
+  , shown :: !(Maybe (Int, (Int, Int))) -- ^ the image on screen and its pixel size
+  , copies :: !Int -- ^ shared objects made so far
+  , shmName :: !(Maybe FilePath)
   }
 
 data Screen = Screen

@@ -48,6 +48,26 @@ spec = do
     createDirectory copy -- stands in for a full /dev/shm
     writingTo "/dev/null" (showFrame screen frame) `finally` removeDirectory copy
 
+  it "keeps nothing of the shared frames it has shown" $ do
+    pid <- show <$> getProcessID
+    -- A long name, so that anything holding on to one per frame shows.
+    let name = "lazyfin-spec-" <> pid <> replicate 200 'x'
+        object = "/dev/shm/" <> name
+        resident = do
+          status <- B.readFile "/proc/self/status"
+          pure $ sum [read (B.unpack kb) :: Int | l <- B.lines status, "VmRSS:" : kb : _ <- [B.words l]]
+    B.writeFile object "rgbrgb"
+    screen <- newScreen (Info 8 16 True True)
+    let show' count = writingTo "/dev/null" $
+          forM_ [1 .. count :: Int] $ \_ -> showFrame screen (Frame 2 1 True (B64.encode (B.pack ('/' : name))))
+    writingTo "/dev/null" (setVideo screen (Just (Rect 0 0 10 5)))
+    gained <- flip finally (removePathForcibly object >> writingTo "/dev/null" (endVideo screen)) $ do
+      show' 2000
+      start <- resident
+      show' 30000
+      subtract start <$> resident
+    gained `shouldSatisfy` (< 50000) -- kilobytes
+
   it "keeps the shape of the picture on screen when a hidden frame has another" $ do
     screen <- newScreen (Info 8 16 True True)
     let out = "/tmp/lazyfin-graphics-spec"
