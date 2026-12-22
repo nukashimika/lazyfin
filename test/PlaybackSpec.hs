@@ -213,6 +213,29 @@ spec = do
       _ <- startMpvWith defaultMpvConfig {mpvPath = "/nonexistent-mpv"} request (putMVar done)
       takeMVar done >>= (`shouldSatisfy` \case Ended (Failed _) -> True; _ -> False)
 
+  -- The user's config can name a control socket, and a script of theirs can bridge it to the network;
+  -- through either, anyone could read the token.
+  it "opens no control socket and loads no user script, whatever mpv.conf says" $
+    withWav $ \req -> do
+      tmp <- getTemporaryDirectory
+      bracket (mkdtemp (tmp </> "lazyfin-conf-")) removeDirectoryRecursive $ \dir -> do
+        createDirectory (dir </> "scripts")
+        writeFile (dir </> "scripts" </> "mark.lua") ("io.open('" <> (dir </> "ran") <> "', 'w'):close()\n")
+        writeFile (dir </> "asked.lua") ("io.open('" <> (dir </> "asked") <> "', 'w'):close()\n")
+        -- A script named outright and a conditional profile both get past the individual switches.
+        writeFile (dir </> "mpv.conf") . unlines $
+          [ "input-ipc-server=" <> (dir </> "sock")
+          , "script=" <> (dir </> "asked.lua")
+          , "[sneaky]"
+          , "profile-cond=true"
+          , "input-ipc-server=" <> (dir </> "sock2")
+          ]
+        let cfg = defaultMpvConfig {extraArgs = ["--config-dir=" <> dir, "--vo=null", "--ao=null"]}
+        driving (startMpvWith cfg) req $ \_ await -> do
+          _ <- await (const True)
+          threadDelay 500000 -- conditional profiles apply a moment later
+          mapM (doesPathExist . (dir </>)) ["sock", "sock2", "ran", "asked"] `shouldReturn` replicate 4 False
+
   describe "controls" $ do
     it "sets speed, volume, mute and pause" $ needsMpv $ withWav $ \w ->
       driving (startMpvWith headless) w {playSpeed = 1.5} $ \p await -> do

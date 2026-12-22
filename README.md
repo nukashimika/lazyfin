@@ -26,6 +26,18 @@ Posters are real images in Ghostty and kitty, block characters in other true-col
 A server address without a scheme means `https`, except `:8096` on a local host.
 The access token is saved in the XDG config directory (mode 0600); the password is never stored.
 
+## mpv settings
+
+Lazyfin does **not** read your `mpv.conf`, scripts (including system ones such as `mpv-mpris`) or key bindings: a control socket, script or log file named there
+could hand your Jellyfin token to other programs or to the network. To pass a setting, use
+`LAZYFIN_MPV_ARGS`, for example `LAZYFIN_MPV_ARGS="--hwdec=auto-safe --audio-device=..."`.
+Don't pass `--include` with your whole `mpv.conf`; that brings the problem back.
+
+## Testing
+
+    scripts/ci.sh              # build with warnings as errors, then tests
+    test/e2e/e2e.sh check      # play in Ghostty on a virtual display against a fake server
+
 ## Layout
 
 | Path | Contents |

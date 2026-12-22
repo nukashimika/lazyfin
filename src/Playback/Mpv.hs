@@ -104,6 +104,9 @@ session cfg req emit queue =
     args fd =
       [ "--input-ipc-client=fd://" <> fd,
         "--idle=once",
+        "--no-config", -- a socket, script or log named in mpv.conf would hand out the token
+        "--input-ipc-server=",
+        "--load-scripts=no",
         "--no-terminal",
         "--log-file=",
         "--ytdl=no", -- would hand the URL to yt-dlp's argv on failure
