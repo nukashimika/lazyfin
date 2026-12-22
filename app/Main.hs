@@ -2,7 +2,8 @@ module Main (main) where
 
 import Control.Concurrent (forkFinally, myThreadId, newEmptyMVar, putMVar, readMVar)
 import Control.Exception (finally, throwTo)
-import Control.Monad (forM_, void)
+import Control.Monad (forM_, unless, void)
+import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Maybe (isJust, isNothing)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode (ExitFailure), die)
@@ -33,8 +34,12 @@ main = do
         | otherwise = refuse request
   backend <- if demo then mockBackend else newBackend
   main' <- myThreadId
-  forM_ [sigTERM, sigHUP] $ \signal ->
-    installHandler signal (Catch (throwTo main' (ExitFailure 143))) Nothing
+  -- A closing terminal can send both; only the first may interrupt, or cleanup would be cut short.
+  leaving <- newIORef False
+  let leave = do
+        already <- atomicModifyIORef' leaving (True,)
+        unless already (throwTo main' (ExitFailure 143))
+  forM_ [sigTERM, sigHUP] $ \signal -> installHandler signal (Catch leave) Nothing
   runUI screen (isJust inside) backend (if demo && isNothing inside && not window then startMock else player)
     `finally` forM_ screen Graphics.release
   where

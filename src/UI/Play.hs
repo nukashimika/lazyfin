@@ -3,14 +3,16 @@ module UI.Play where
 
 import Brick
 import Control.Concurrent (forkIO)
-import Control.Concurrent.Async (async)
+import Control.Concurrent.Async (Async, async, mapConcurrently_, waitCatch)
 import Control.Monad
 import Control.Monad.IO.Class
+import Data.IORef
 import Data.List (findIndex)
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.Random (newStdGen)
+import System.Timeout (timeout)
 
 import qualified Core.Queue as Q
 import Core.Session (playItem)
@@ -50,7 +52,8 @@ startCurrent env opts fromStart =
       r <- safely (playItem (backend env) noting wanted opts (post env . Msg . played env i))
       post env (Msg (started env i r))
       pure r
-    modify $ \st -> st{playing = Just (Playing i item Nothing Nothing (Just starting) Nothing [] opts), notice = Nothing}
+    liftIO (modifyIORef (starts env) (starting :))
+    modify $ \st -> st{playing = Just (Playing i item Nothing Nothing Nothing [] opts), notice = Nothing}
     syncQueue)
 
 -- | Start the current entry again, from where it is, with other options.
@@ -217,6 +220,16 @@ setSpeed env x = do
 changeVolume :: Int -> M ()
 changeVolume d =
   gets (\st -> playing st >>= pStatus) >>= mapM_ (command . SetVolume . max 0 . min 100 . (+ d) . statusVolume)
+
+-- | Quit every player ever started, including any still on its way, and wait so
+-- that the last position reaches the server; give up after @limit@ microseconds.
+stopAll :: Int -> [Async (Either ApiError Player)] -> IO ()
+stopAll limit starts = void . timeout limit $ mapConcurrently_ stop starts
+  where
+    stop starting =
+      waitCatch starting >>= \case
+        Right (Right running) -> playerCommand running Quit >> playerWait running
+        _ -> pure ()
 
 -- * Remote control
 

@@ -1,6 +1,10 @@
 module UIModelSpec (spec) where
 
+import Control.Concurrent
+import Control.Concurrent.Async (async, cancel)
+import Data.IORef
 import Data.List (nub)
+import System.Timeout (timeout)
 import qualified Data.Sequence as Seq
 import qualified Graphics.Vty as V
 import Test.Hspec
@@ -11,6 +15,7 @@ import UI.Keys
 import UI.Layout (videoRect)
 import UI.State
 import UI.Model
+import UI.Play (stopAll)
 import UIFixtures
 import qualified Data.Text as T
 
@@ -87,7 +92,7 @@ spec = do
 
   describe "video view" $ do
     let tv = RemoteSession "s" "TV" "app" "me" Nothing 0 False True
-        film = Playing 1 (movie "a") Nothing Nothing Nothing Nothing [] defaultOptions
+        film = Playing 1 (movie "a") Nothing Nothing Nothing [] defaultOptions
         watching = initialState{screen = Browse, playing = Just film, cinema = True, termSize = (100, 30)}
     it "keys act on the video shown, not on a taken device" $ do
       fmap remoteId (controlled watching{target = Just tv}) `shouldBe` Nothing
@@ -102,6 +107,23 @@ spec = do
     it "keeps a row for a notice while the controls are hidden" $ do
       videoRect watching{bare = True} `shouldBe` Just (Rect 0 0 100 30)
       videoRect watching{bare = True, notice = Just (Problem "no")} `shouldBe` Just (Rect 0 0 100 29)
+
+  describe "leaving" $ do
+    it "quits a player that is still starting and waits for it" $ do
+      done <- newEmptyMVar
+      heard <- newIORef []
+      late <- async $ do
+        threadDelay 50_000
+        pure (Right (Player (\c -> modifyIORef heard (c :) >> putMVar done ()) (readMVar done)))
+      stopAll 1_000_000 [late]
+      readIORef heard `shouldReturn` [Quit]
+    it "gives up on a player that never arrives, without forgetting the others" $ do
+      done <- newEmptyMVar
+      never <- async (newEmptyMVar >>= readMVar)
+      ready <- async (pure (Right (Player (\_ -> putMVar done ()) (readMVar done))))
+      timeout 1_000_000 (stopAll 100_000 [never, ready]) `shouldReturn` Just ()
+      tryReadMVar done `shouldReturn` Just ()
+      cancel never
 
   describe "keys" $ do
     it "binds every action" $

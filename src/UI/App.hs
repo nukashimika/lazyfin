@@ -6,11 +6,12 @@ import Brick.BChan (newBChan, writeBChan)
 import Brick.Widgets.Edit (editorText, getEditContents, handleEditorEvent)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Applicative ((<|>))
-import Control.Concurrent.Async (wait)
 import Control.Concurrent.Chan
+import Control.Exception (finally)
 import Control.Monad
 import Control.Monad.IO.Class
 import Data.Char (digitToInt, isDigit)
+import Data.IORef
 import Data.List (elemIndex, isInfixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import qualified Data.Text as T
@@ -40,7 +41,8 @@ runUI screen' inside be player = do
   inbox <- newChan
   events <- newBChan 64
   void . forkIO . forever $ readChan inbox >>= writeBChan events
-  let env = Env be player (writeChan inbox) screen' inside
+  playbacks <- newIORef []
+  let env = Env be player (writeChan inbox) screen' inside playbacks
       images = Graphics.screenInfo <$> screen'
   void . forkIO . forever $ threadDelay 5_000_000 >> post env (Msg (refresh env))
   saved <- loadPrefs be
@@ -61,16 +63,14 @@ runUI screen' inside be player = do
           }
       vty = maybe (mkVty V.defaultConfig) Graphics.buildVty screen'
   initial <- vty
-  (final, lastVty) <-
-    customMainWithVty initial vty (Just events) app initialState{prefs = saved, noColor = colourless, zone = here, trueColor = truecolor, richColor = rich, watchable = inside
-      , cellPx = (\i -> (Graphics.cellWidth i, Graphics.cellHeight i)) <$> mfilter Graphics.placeholders images}
-  V.shutdown lastVty
-  mapM_ killThread (listener final)
-  -- Let the player stop and the last position reach the server.
-  forM_ (playing final >>= pStart) $ \starting ->
-    wait starting >>= \case
-      Right running -> playerCommand running Quit >> playerWait running
-      Left _ -> pure ()
+  let interface = do
+        (final, lastVty) <-
+          customMainWithVty initial vty (Just events) app initialState{prefs = saved, noColor = colourless, zone = here, trueColor = truecolor, richColor = rich, watchable = inside
+            , cellPx = (\i -> (Graphics.cellWidth i, Graphics.cellHeight i)) <$> mfilter Graphics.placeholders images}
+        V.shutdown lastVty
+        mapM_ killThread (listener final)
+  -- However we leave, a signal included, players stop and the last position reaches the server.
+  interface `finally` (readIORef playbacks >>= stopAll 8_000_000)
 
 handle :: Env -> BrickEvent Name Msg -> M ()
 handle env e = do

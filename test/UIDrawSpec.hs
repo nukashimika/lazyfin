@@ -97,7 +97,7 @@ spec = do
 
   it "says what is being played and how" $ do
     let status = PlayerStatus 90 (Just 600) True [] 1.5 0 Nothing
-        playing' = Playing 1 partial (Just status) Nothing Nothing (Just Transcode) [] defaultOptions
+        playing' = Playing 1 partial (Just status) Nothing (Just Transcode) [] defaultOptions
     render (100, 20) st{playing = Just playing'} `shouldContain` "1:30 / 10:00"
     let now = showing (nowRows True [partial] 0)
         screen' = render (120, 35) now{dest = DNow, playing = Just playing', views = [v{vPlace = PQueue} | v <- views now]}
@@ -109,7 +109,7 @@ spec = do
     render (80, 20) failed' `shouldContain` "! Server timed"
 
   it "shows a problem even with the video controls hidden" $ do
-    let film = Playing 1 partial Nothing Nothing Nothing Nothing [] defaultOptions
+    let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions
     render (80, 20) st{playing = Just film, cinema = True, bare = True, notice = Just (Problem "End of queue")}
       `shouldContain` "! End of queue"
 

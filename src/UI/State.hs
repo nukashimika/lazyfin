@@ -5,6 +5,7 @@ import Brick (EventM)
 import Brick.Widgets.Edit (Editor, editorText)
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.Async (Async)
+import Data.IORef (IORef)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
@@ -32,6 +33,7 @@ data Env = Env
   , post :: Msg -> IO () -- ^ never blocks
   , graphics :: Maybe Graphics.Screen -- ^ a terminal that shows real images
   , integrated :: Bool -- ^ video plays inside this terminal
+  , starts :: IORef [Async (Either ApiError Player)] -- ^ every play, for leaving cleanly
   }
 
 data Form = Form
@@ -100,7 +102,6 @@ data Playing = Playing
   , pItem :: Item
   , pStatus :: Maybe PlayerStatus
   , pPlayer :: Maybe Player
-  , pStart :: Maybe (Async (Either ApiError Player))
   , pMethod :: Maybe PlayMethod
   , pChapters :: [Chapter]
   , pOptions :: PlayOptions -- ^ what this play was asked for, to restart it with one change

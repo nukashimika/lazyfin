@@ -63,5 +63,5 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
   in kitty, on Wayland, over SSH or on a real GPU. tmux is not supported.
 - Frames are at most 1280 pixels wide (480 over SSH), sized when playback starts; enlarging the window
   scales them up.
-- Killing Lazyfin or closing the terminal does not send Jellyfin the final "stopped" report.
+- `kill -9` or a crash sends Jellyfin no final "stopped" report.
 - In `--demo`, resuming shows black for several seconds while the generated video catches up.
