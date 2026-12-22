@@ -7,6 +7,7 @@ import Control.Concurrent (ThreadId)
 import Control.Concurrent.Async (Async)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Data.Time (TimeZone, utc)
 
@@ -156,4 +157,48 @@ initialState =
     , dest = DHome, stash = [], libs = [], focus = FMain, sideAt = 0, cameFrom = DHome
     , searchEd = editorText SearchField (Just 1) "", searchGen = 0, termSize = (80, 24)
     , richColor = False, trueColor = False, target = Nothing, panelAt = 0, posters = Map.empty, gridOff = False, cellPx = Nothing, artIds = Map.empty, cinema = False, bare = False, watchable = False
+    }
+
+-- | The device the playback keys act on.
+controlled :: St -> Maybe RemoteSession
+controlled st
+  | cinema st = Nothing -- the video in front of you, whatever else is taken
+  | otherwise = target st
+
+-- | What the video view holds, put away.
+leftCinema :: St -> St
+leftCinema st
+  | cinema st = st{cinema = False, bare = False, menu = Nothing}
+  | otherwise = st
+
+-- | An item of this kind is about to play.
+startingOn :: ItemKind -> St -> St
+startingOn = \case
+  Song -> leftCinema
+  _ -> id
+
+-- | Give up on a player that has not arrived yet; it is told to quit when it does.
+abandonStart :: St -> St
+abandonStart st = case playing st of
+  Just p | isNothing (pPlayer p) -> st{playing = Nothing}
+  _ -> st
+
+-- | Nothing that belonged to the session remains.
+signedOut :: St -> St
+signedOut st =
+  (leftCinema st)
+    { views = []
+    , prompt = Nothing
+    , menu = Nothing
+    , help = Nothing
+    , notice = Nothing
+    , playing = Nothing
+    , queue = Nothing
+    , listener = Nothing
+    , caps = noCapabilities
+    , stash = []
+    , libs = []
+    , posters = Map.empty
+    , dest = DHome
+    , focus = FMain
     }

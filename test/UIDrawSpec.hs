@@ -108,6 +108,11 @@ spec = do
     let failed' = st{views = [(newView 1 PHome "Home" Nothing){vLoad = LoadFailed TimedOut}]}
     render (80, 20) failed' `shouldContain` "! Server timed"
 
+  it "shows a problem even with the video controls hidden" $ do
+    let film = Playing 1 partial Nothing Nothing Nothing Nothing [] defaultOptions
+    render (80, 20) st{playing = Just film, cinema = True, bare = True, notice = Just (Problem "End of queue")}
+      `shouldContain` "! End of queue"
+
   it "offers both ways to sign in" $ do
     let screen' = render (60, 20) initialState{screen = SignIn (newForm "http://host" "me" Nothing)}
     mapM_ (screen' `shouldContain`) ["Sign in", "Quick Connect", "Password"]

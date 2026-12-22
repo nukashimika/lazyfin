@@ -7,7 +7,7 @@ import Control.Concurrent.Async (async)
 import Control.Monad
 import Control.Monad.IO.Class
 import Data.List (findIndex)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.Random (newStdGen)
@@ -38,6 +38,7 @@ startCurrent :: Env -> PlayOptions -> Bool -> M ()
 startCurrent env opts fromStart =
   gets (fmap Q.current . queue) >>= mapM_ (\item -> do
     command Quit
+    modify (startingOn (itemKind item))
     i <- freshId
     let wanted = if fromStart then item{itemPosition = 0} else item
         -- The request says how the item is delivered; note it on the way to the player.
@@ -102,8 +103,17 @@ leaveCinema :: Env -> M ()
 leaveCinema env = do
   st <- get
   when (cinema st) $ do
-    put st{cinema = False, bare = False, menu = Nothing}
+    put (leftCinema st)
     when (dest st == DNow) $ switchDest env (cameFrom st)
+
+-- | A player still starting cannot be told anything, so it is given up on.
+stopPlayback :: Env -> M ()
+stopPlayback env = do
+  st <- get
+  let st' = abandonStart st
+  if isJust (playing st) && isNothing (playing st')
+    then put st' >> syncQueue >> leaveCinema env
+    else command Quit
 
 -- | Music always continues; video only when autoplay is on.
 advance :: Env -> Maybe Item -> M ()
@@ -214,6 +224,7 @@ changeVolume d =
 incoming :: Env -> Incoming -> M ()
 incoming env = \case
   IncomingPlay items -> playItems env defaultOptions False items 0
+  IncomingCommand Quit -> stopPlayback env
   IncomingCommand c -> command c
   IncomingNext -> skipBy env 1
   IncomingPrevious -> skipBy env (-1)

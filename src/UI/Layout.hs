@@ -41,7 +41,10 @@ videoRect st
     (w, h) = termSize st
     below = case menu st of
       Just m -> menuRows st m + 2
-      Nothing -> if bare st then 0 else 2
+      Nothing
+        | not (bare st) -> 2
+        | isJust (notice st) -> 1
+        | otherwise -> 0
 
 -- | Lines of a list shown under the video.
 menuRows :: St -> Menu -> Int

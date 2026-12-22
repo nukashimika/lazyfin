@@ -58,7 +58,9 @@ One table (`UI.Keys`) drives dispatch, key bar and help.
 
 In a poster grid `h` `j` `k` `l` and arrows move between tiles; `h` on the first column goes out; `enter` opens or plays, `i` shows details.
 
-Playback keys work everywhere while something plays and are inert otherwise. With a device as target they act on it.
+Playback keys work everywhere while something plays and are inert otherwise. With a device as target they act on it, except in the video view, where they always act on the video shown.
+
+In the video view `f` hides the controls; a notice still takes one row. Music starting closes the view. `s` also stops a player that is still starting.
 
 ## 3. Shell
 

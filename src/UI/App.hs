@@ -262,11 +262,11 @@ act env action = do
         Just (DeviceRow s) -> Just s
         _ -> Nothing
       -- Once a device is taken, the playback keys act on it wherever you are.
-      transport remote local = maybe local (sendTo env `flip` remote) (target st)
+      transport remote local = maybe local (sendTo env `flip` remote) (controlled st)
       remoteAt f = maybe 0 (max 0 . f . remotePosition) (target st)
       seek d = transport (RemoteSeek (remoteAt (+ d))) (command (SeekBy d))
       speed n = setSpeed env (stepSpeed n (maybe (prefSpeed (prefs st)) statusSpeed (playing st >>= pStatus)))
-      volume n = maybe (changeVolume n) (volumeMenu env) (target st)
+      volume n = maybe (changeVolume n) (volumeMenu env) (controlled st)
   case action of
     MoveDown -> vertical env 1
     MoveUp -> vertical env (-1)
@@ -350,7 +350,7 @@ act env action = do
     SeekForwardFar -> seek 60
     Next -> transport RemoteNext (skipBy env 1)
     Previous -> transport RemotePrevious (skipBy env (-1))
-    Stop -> transport RemoteStop (command Quit)
+    Stop -> transport RemoteStop (stopPlayback env)
     AudioMenu -> trackMenu env AudioTrack
     SubtitleMenu -> trackMenu env SubtitleTrack
     SpeedMenu -> speedMenu env
@@ -361,7 +361,7 @@ act env action = do
     ChapterMenu -> chapterMenu
     VolumeDown -> volume (-5)
     VolumeUp -> volume 5
-    Mute -> maybe (command ToggleMute) (messagePrompt env) (device <|> target st)
+    Mute -> maybe (command ToggleMute) (messagePrompt env) (device <|> controlled st)
     ShowQueue -> switchDest env DNow
     Remove -> case row of
       Just (QueueRow n _ _) -> removeQueued n

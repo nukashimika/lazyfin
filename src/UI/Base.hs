@@ -6,7 +6,6 @@ import Control.Concurrent (forkIO, killThread)
 import Control.Exception (SomeAsyncException (..), SomeException, fromException, throwIO, try)
 import Control.Monad
 import Control.Monad.IO.Class
-import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 
 import Core.Types
@@ -58,23 +57,7 @@ endSession :: M ()
 endSession = do
   command Quit
   gets listener >>= mapM_ (liftIO . killThread)
-  modify $ \st ->
-    st
-      { views = []
-      , prompt = Nothing
-      , menu = Nothing
-      , help = Nothing
-      , notice = Nothing
-      , playing = Nothing
-      , queue = Nothing
-      , listener = Nothing
-      , caps = noCapabilities
-      , stash = []
-      , libs = []
-      , posters = Map.empty
-      , dest = DHome
-      , focus = FMain
-      }
+  modify signedOut
 
 showSignIn :: Env -> Text -> Maybe Text -> M ()
 showSignIn env user err = do

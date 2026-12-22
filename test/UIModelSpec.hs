@@ -6,7 +6,10 @@ import qualified Graphics.Vty as V
 import Test.Hspec
 
 import Core.Types
+import Terminal.Graphics (Rect (..))
 import UI.Keys
+import UI.Layout (videoRect)
+import UI.State
 import UI.Model
 import UIFixtures
 import qualified Data.Text as T
@@ -81,6 +84,24 @@ spec = do
       duration 6240 `shouldBe` "1h 44m"
     it "steps through speeds and stops at the ends" $
       (stepSpeed 1 1, stepSpeed (-1) 0.5, stepSpeed 1 2) `shouldBe` (1.25, 0.5, 2)
+
+  describe "video view" $ do
+    let tv = RemoteSession "s" "TV" "app" "me" Nothing 0 False True
+        film = Playing 1 (movie "a") Nothing Nothing Nothing Nothing [] defaultOptions
+        watching = initialState{screen = Browse, playing = Just film, cinema = True, termSize = (100, 30)}
+    it "keys act on the video shown, not on a taken device" $ do
+      fmap remoteId (controlled watching{target = Just tv}) `shouldBe` Nothing
+      fmap remoteId (controlled watching{target = Just tv, cinema = False}) `shouldBe` Just "s"
+    it "does not survive signing out" $
+      (cinema (signedOut watching{bare = True}), bare (signedOut watching{bare = True})) `shouldBe` (False, False)
+    it "closes when music starts and stays for the next video" $ do
+      cinema (startingOn Song watching) `shouldBe` False
+      cinema (startingOn Episode watching) `shouldBe` True
+    it "can be stopped before the player has arrived" $
+      fmap pId (playing (abandonStart watching)) `shouldBe` Nothing
+    it "keeps a row for a notice while the controls are hidden" $ do
+      videoRect watching{bare = True} `shouldBe` Just (Rect 0 0 100 30)
+      videoRect watching{bare = True, notice = Just (Problem "no")} `shouldBe` Just (Rect 0 0 100 29)
 
   describe "keys" $ do
     it "binds every action" $

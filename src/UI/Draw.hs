@@ -152,7 +152,7 @@ cinemaView st p = vBox (fill ' ' : under)
               : map entry (take rows (drop from (zip [0 ..] (mEntries m))))
               <> [padLeftRight 1 (keyHints lk (w - 2) [("enter", "Choose"), ("esc", "Close")])]
       Nothing
-        | bare st -> []
+        | bare st -> [padLeftRight 1 below | isJust (notice st)]
         | otherwise -> [nowBar st p, padLeftRight 1 below]
     entry (i, e) =
       let here = i == mCursor m'
