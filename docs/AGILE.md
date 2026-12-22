@@ -115,7 +115,7 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| D7 | | D6 | | D10 | T1 T2 S9 S1 S2 S3 S4 S7 S8 D8 S5 S6 D1 D2 D3 D4 D5 |
+| D7 | | | | D10 | T1 T2 S9 S1 S2 S3 S4 S7 S8 D8 S5 S6 D1 D2 D3 D4 D5 D6 |
 
 D9: mpv's own shared-memory object stays behind when Lazyfin and mpv are both killed; a known limitation, not fixed.
 D10: the server's default audio track is now honoured on direct play; tested on mocks only, so it stays in Integration
