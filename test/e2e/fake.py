@@ -20,6 +20,8 @@ for m in info['MediaSources']:
         {"Type": "Subtitle", "Index": 2, "Language": "eng", "DisplayTitle": "English", "IsExternal": True,
          "DeliveryMethod": "External", "IsExternalUrl": False, "DeliveryUrl": "/Videos/x/src1/Subtitles/2/0/Stream.srt"}]
     m['DefaultSubtitleStreamIndex'] = 2
+    if os.environ.get('E2E_SECOND_AUDIO'):
+        m['MediaStreams'].insert(2, {"Type": "Audio", "Index": 3, "Language": "jpn", "DisplayTitle": "Japanese", "IsExternal": False})
 
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'

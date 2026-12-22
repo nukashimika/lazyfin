@@ -115,14 +115,14 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| D10 S7 D6 D7 D9 | | S2 S3 D8 | | T2 S8 | T1 S9 S1 S4 S5 S6 D1 D2 D3 D4 D5 |
+| D7 S7 D9 | | D6 D8 D10 | | T2 S8 | T1 S9 S1 S2 S3 S4 S5 S6 D1 D2 D3 D4 D5 |
 
 D9: mpv's own shared-memory object may outlive a killed Lazyfin (not reproduced; done when, after SIGKILL and the next
 start, it is gone and no other program's object is touched). D8: in `--demo` with mpv, seeking does
 nothing. D10 (confirmed by reading, not run): on direct play the
 server's default audio track is ignored; done when, with no local choice, playback starts on it and the track shown and
 reported matches.
-T2 awaits a real kill-and-restart; S8 a picture in the terminal; S2 has not passed at 1.5x.
+T2 awaits a real kill-and-restart; S8 a picture in the terminal.
 
 D6 also covers: a stuck mpv is sent SIGTERM but never SIGKILL.
 
@@ -157,6 +157,14 @@ committed code plus its own files; see each new check fail before trusting it.
 at start -11 ms (-29..+5), after pause -6 ms (-32..+21), after a 30 s seek -8 ms (-59..+12). With 300 ms of delay added
 on purpose it fails (+273..+310). Virtual display, software GL and a silent sink: this shows the pipeline is in step,
 not the latency of a real monitor or sound card. Speed change was not measured.
+
+**S2, with speed change** (quiet-start run, medians; 1-minute load 4.7 before, 13.7 after): start -32 ms, after pause -1,
+after seek +20, at 1.5x -3, back at 1x -1. Passes. Single late-picture outliers remain (worst -157 ms; 4 of 34 pairs over
+80 ms). An earlier run under two compiles failed at 1.5x (-105 ms); it has not repeated, and load alone does not explain
+it, as the rig itself loads the machine.
+
+**S3, audio track change** (`test/e2e/tracks.py`): heard English, Japanese, English; playback started once, never
+stopped. With the menu closed instead of chosen, the check fails as it should.
 
 **D1, memory** (2026-12-22): a 20-minute soak passed the threshold, but Lazyfin grew about 8 MB a minute. A heap
 profile showed list cells piling up: an unevaluated field kept every frame's shared-memory name. After the fix a

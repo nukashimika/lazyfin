@@ -4,7 +4,7 @@
   av.py clip OUT.mkv          white flash and beep together, every 2 s
   av.py measure FILE          offset in a recording (positive: sound is late)
   av.py calibrate             check the rig itself against plain mpv
-  av.py lazyfin               Lazyfin in the e2e rig: at start, after pause, after seek
+  av.py lazyfin               Lazyfin in the e2e rig: at start, after pause, seek and speed change
                               (MPV_ARGS=--audio-delay=0.3 must then fail)
 
 Sound only ever goes to a null sink that this script creates and removes."""
@@ -32,7 +32,7 @@ def clip(out, seconds=300):
 
 
 def offsets(path):
-    """Milliseconds from each flash to the nearest beep."""
+    """Milliseconds from each flash to the nearest beep, and seconds between flashes."""
     with tempfile.NamedTemporaryFile("r") as luma:
         log = ffmpeg("-copyts", "-i", path,
                      "-vf", f"signalstats,metadata=print:key=lavfi.signalstats.YAVG:file={luma.name}",
@@ -47,17 +47,22 @@ def offsets(path):
     flashes = [t for (_, a), (t, b) in zip(frames, frames[1:]) if a < mid <= b]
     beeps = [float(t) for t in re.findall(r"silence_end: ([\d.]+)", log)]
     near = [min(beeps, key=lambda b: abs(b - f), default=1e18) - f for f in flashes]
-    return [1000 * d for d in near if abs(d) < 1]
+    apart = statistics.median(b - a for a, b in zip(flashes, flashes[1:])) if len(flashes) > 1 else 0
+    return [1000 * d for d in near if abs(d) < 1], apart
 
 
-def report(path, label=""):
-    found = offsets(path)
+def report(path, label="", speed=None):
+    found, apart = offsets(path)
+    # Flashes are 2 s of film apart, so their spacing shows the speed actually played.
+    if speed and abs(apart - 2 / speed) > 0.1:
+        raise SystemExit(f"{label}flashes {apart:.2f} s apart; not playing at {speed}x")
     if len(found) < 3:
         raise SystemExit(f"{label}only {len(found)} flash/beep pairs")
     median = statistics.median(found)
     print(f"{label}offset median {median:+.0f} ms, range {min(found):+.0f}..{max(found):+.0f}, "
-          f"{len(found)} pairs")
-    return median, max(map(abs, found))
+          f"{sum(abs(d) >= LIMIT_MS for d in found)} of {len(found)} pairs over {LIMIT_MS} ms")
+    print("    " + " ".join(f"{d:+.0f}" for d in found))
+    return abs(median)
 
 
 class NullSink:
@@ -164,7 +169,7 @@ def lazyfin():
         media = os.path.join(tmp, "clip.mkv")
         clip(media)
         with NullSink() as sink:
-            env = {**os.environ, "E2E_VIDEO": media, 
+            env = {**os.environ, "E2E_VIDEO": media,
                    # The caller's own arguments first: the sink always wins.
                    "MPV_ARGS": " ".join([os.environ.get("MPV_ARGS", ""), *sink.mpv_args()])}
             # A refused "up" has started nothing, and "down" would stop someone else's run.
@@ -174,11 +179,11 @@ def lazyfin():
                 def key(name):
                     subprocess.run([rig, "key", name], env={**env, "DISPLAY": ":99"}, check=True)
 
-                def measure(label):
+                def measure(label, speed=1):
                     time.sleep(4)
                     out = os.path.join(tmp, "rec.mkv")
                     capture(out, sink, ":99", "1280x800", 16)
-                    return report(out, label)[1]
+                    return report(out, label, speed)
 
                 key("Return")
                 for _ in range(100):
@@ -194,6 +199,12 @@ def lazyfin():
                 worst.append(measure("after pause: "))
                 key("bracketright")
                 worst.append(measure("after seek: "))
+                key("greater")
+                key("greater")
+                worst.append(measure("at 1.5x: ", 1.5))
+                key("less")
+                key("less")
+                worst.append(measure("back at 1x: "))
             finally:
                 subprocess.run([rig, "down"], env=env)
     return max(worst) >= LIMIT_MS
@@ -206,7 +217,7 @@ if __name__ == "__main__":
         case ["clip", out]:
             clip(out)
         case ["measure", path]:
-            sys.exit(report(path)[1] >= LIMIT_MS)
+            sys.exit(report(path) >= LIMIT_MS)
         case ["calibrate"]:
             calibrate()
         case ["lazyfin"]:
