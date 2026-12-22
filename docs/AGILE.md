@@ -115,14 +115,14 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| D7 S7 D9 | | D6 D8 D10 | | T2 S8 | T1 S9 S1 S2 S3 S4 S5 S6 D1 D2 D3 D4 D5 |
+| D7 S7 D9 | | D6 D8 | | T2 S8 D10 | T1 S9 S1 S2 S3 S4 S5 S6 D1 D2 D3 D4 D5 |
 
 D9: mpv's own shared-memory object may outlive a killed Lazyfin (not reproduced; done when, after SIGKILL and the next
 start, it is gone and no other program's object is touched). D8: in `--demo` with mpv, seeking does
 nothing. D10 (confirmed by reading, not run): on direct play the
 server's default audio track is ignored; done when, with no local choice, playback starts on it and the track shown and
 reported matches.
-T2 awaits a real kill-and-restart; S8 a picture in the terminal.
+T2 awaits a real kill-and-restart; S8 a picture in the terminal; D10 is tested on mocks only.
 
 D6 also covers: a stuck mpv is sent SIGTERM but never SIGKILL.
 
