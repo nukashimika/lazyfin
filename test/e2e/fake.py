@@ -12,6 +12,9 @@ movie = {"Id": "4" * 32, "Name": "Test Film", "Type": "Movie", "ProductionYear":
          "UserData": {"PlaybackPositionTicks": 300000000, "Played": False, "IsFavorite": False, "PlayCount": 0, "Key": "k", "ItemId": "4"},
          "ImageTags": {"Primary": "t"}}
 ep['ImageTags'] = {'Primary': 't'}
+if os.environ.get('E2E_CHAPTERS'):  # "name@seconds,..."
+    movie['Chapters'] = [{"Name": n, "StartPositionTicks": int(t) * 10**7}
+                         for n, t in (c.split('@') for c in os.environ['E2E_CHAPTERS'].split(','))]
 info = json.loads(load('playbackinfo.json'))
 for m in info['MediaSources']:
     m['MediaStreams'] = [

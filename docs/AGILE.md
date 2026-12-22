@@ -115,7 +115,7 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| D7 | | D6 S7 | | S8 D8 D10 | T1 T2 S9 S1 S2 S3 S4 S5 S6 D1 D2 D3 D4 D5 |
+| D7 | | D6 | | S8 D8 D10 | T1 T2 S9 S1 S2 S3 S4 S7 S5 S6 D1 D2 D3 D4 D5 |
 
 D9: mpv's own shared-memory object may outlive a killed Lazyfin (not reproduced; done when, after SIGKILL and the next
 start, it is gone and no other program's object is touched). D8: in `--demo` with mpv, seeking does
