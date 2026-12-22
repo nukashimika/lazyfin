@@ -1,31 +1,44 @@
 -- | In-memory 'Backend' for working without a server. Any password except
--- @wrong@ logs in; playback is an mpv test source; favourites, watched state,
+-- @wrong@ logs in; playback is a generated test clip; favourites, watched state,
 -- progress, playlists, timers and preferences are remembered until exit.
 -- Artwork is generated, and calls take a moment so loading states show.
 module Jellyfin.Mock
   ( mockBackend
+  , mockBackendIn
   ) where
 
 import Control.Concurrent (MVar, newEmptyMVar, takeMVar, threadDelay, tryPutMVar)
-import Control.Monad (forever, void)
+import Control.Exception (IOException, onException, try)
+import Control.Monad (forever, unless, void)
 import Core.Types
 import Data.Bits (xor)
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder
 import Data.Char (ord)
 import Data.IORef
 import Data.List (find, nub, nubBy, sortOn)
 import Data.Maybe (isJust)
+import Data.Semigroup (stimes)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding (encodeUtf8)
 import Data.Time (UTCTime (..), addUTCTime, getCurrentTime)
+import Data.Word (Word32)
 import Jellyfin.Client (displayTitle)
+import System.Directory
+import System.FilePath ((</>))
+import System.IO (hClose, openBinaryTempFile)
 
 -- | An item and the containers it is listed under.
 type Entry = ([ItemId], Item)
 
 mockBackend :: IO Backend
-mockBackend = do
+mockBackend = getXdgDirectory XdgCache "lazyfin" >>= mockBackendIn
+
+-- | 'mockBackend' keeping the media it plays in @dir@.
+mockBackendIn :: FilePath -> IO Backend
+mockBackendIn dir = do
   now <- getCurrentTime
   account <- newIORef (Just (Account "http://mock.invalid" "demo"))
   catalog <- newIORef (mockCatalog now)
@@ -112,30 +125,69 @@ mockBackend = do
           hidden <- concatMap ((\d -> detailTrailers d <> detailExtras d) . mockDetails) <$> items
           found <- maybe (find ((== itemId wanted) . itemId) hidden) Just <$> lookupItem (itemId wanted)
           p <- readIORef prefs
-          pure $ case found of
+          case found of
             Just it
               | playable it || itemKind it == Channel ->
-                  Right
-                    ( mockRequest p options it (if itemPosition wanted > 0 then itemPosition it else 0)
-                    , \state status ->
-                        if state == ReportFailed || itemKind it == Channel
-                          then pure ()
-                          else update (itemId it) (\i -> i{itemPosition = statusPosition status})
-                    )
-            Just _ -> Left (NotAllowed "this cannot be played directly")
-            Nothing -> Left NotFound
+                  try (demoMedia dir (itemKind it == Song)) >>= \case
+                    Left (_ :: IOException) -> pure (Left (NotAllowed ("cannot write the demo video to " <> T.pack dir)))
+                    Right media ->
+                      pure . Right $
+                        ( mockRequest media p options it (if itemPosition wanted > 0 then itemPosition it else 0)
+                        , \state status ->
+                            if state == ReportFailed || itemKind it == Channel
+                              then pure ()
+                              else update (itemId it) (\i -> i{itemPosition = statusPosition status})
+                        )
+            Just _ -> pure (Left (NotAllowed "this cannot be played directly"))
+            Nothing -> pure (Left NotFound)
       }
+
+-- | What the demo plays: a ten second clip repeated to half an hour (three
+-- minutes for a song). mpv can seek in this, unlike a generated av:// source.
+demoMedia :: FilePath -> Bool -> IO Text
+demoMedia dir song = do
+  let path = dir </> if song then "demo.wav" else "demo.y4m"
+  there <- doesFileExist path
+  unless there $ do
+    createDirectoryIfMissing True dir
+    -- Renamed into place, so a half-written clip is never played.
+    (partial, h) <- openBinaryTempFile dir "demo.part"
+    (hPutBuilder h (if song then tone else picture) >> hClose h >> renameFile partial path)
+      `onException` (hClose h >> removeFile partial)
+  let name = T.pack path
+      segment = "%" <> T.pack (show (BS.length (encodeUtf8 name))) <> "%" <> name <> ",0,10"
+  pure ("edl://" <> T.intercalate ";" (replicate (if song then 18 else 180) segment))
+
+-- | Ten seconds of colour bars with a white band crossing them, as YUV4MPEG2.
+picture :: Builder
+picture = string7 "YUV4MPEG2 W320 H180 F10:1 Ip A1:1 C420jpeg\n" <> foldMap frame [0 .. 99]
+  where
+    bars = [(180, 128, 128), (162, 44, 142), (131, 156, 44), (112, 72, 58), (84, 184, 198), (65, 100, 212), (35, 212, 114)]
+    bar x = bars !! (x * length bars `div` 320)
+    frame n =
+      let band x = x >= n * 16 `div` 5 && x < n * 16 `div` 5 + 12
+          rows count line = stimes (count :: Int) (byteString (BS.pack line))
+       in string7 "FRAME\n"
+            <> rows 180 [if band x then 235 else let (y, _, _) = bar x in y | x <- [0 .. 319]]
+            <> rows 90 [if band (2 * x) then 128 else let (_, u, _) = bar (2 * x) in u | x <- [0 .. 159]]
+            <> rows 90 [if band (2 * x) then 128 else let (_, _, v) = bar (2 * x) in v | x <- [0 .. 159]]
+
+-- | Ten seconds of 440 Hz as a mono WAV file; whole cycles, so it repeats cleanly.
+tone :: Builder
+tone =
+  string7 "RIFF" <> word32LE (36 + 2 * samples) <> string7 "WAVEfmt " <> word32LE 16 <> word16LE 1 <> word16LE 1
+    <> word32LE 8000 <> word32LE 16000 <> word16LE 2 <> word16LE 16 <> string7 "data" <> word32LE (2 * samples)
+    <> foldMap (\i -> int16LE (round (6000 * sin (2 * pi * 440 * fromIntegral i / 8000 :: Double)))) [0 .. samples - 1]
+  where
+    samples = 80000 :: Word32
 
 playable :: Item -> Bool
 playable it = itemKind it `elem` [Movie, Episode, Video, Song, Trailer, Recording]
 
-mockRequest :: Prefs -> PlayOptions -> Item -> Double -> PlayRequest
-mockRequest prefs options it start =
+mockRequest :: Text -> Prefs -> PlayOptions -> Item -> Double -> PlayRequest
+mockRequest media prefs options it start =
   PlayRequest
-    { playUrl =
-        if song
-          then "av://lavfi:sine=frequency=440:duration=180"
-          else "av://lavfi:testsrc=duration=600:size=640x360:rate=25" <> skip
+    { playUrl = media
     , playAuthHeader = Secret "Authorization: mock"
     , playStart = start
     , playTitle = displayTitle it
@@ -149,11 +201,6 @@ mockRequest prefs options it start =
     }
   where
     song = itemKind it == Song
-    -- The generated picture cannot be seeked: mpv would draw every frame up to
-    -- the resume point. Jump the clock there after the first one instead.
-    skip
-      | start > 0 = ",setpts='if(eq(N,0),0,PTS+" <> T.pack (show (floor start :: Int)) <> "/TB)'"
-      | otherwise = ""
 
 mockChapters :: [Chapter]
 mockChapters = [Chapter "Opening" 0, Chapter "The crossing" 120, Chapter "Harbour" 330, Chapter "Credits" 540]

@@ -7,7 +7,7 @@ Keyboard-first Jellyfin client for the terminal. Haskell, Brick, mpv.
 Needs GHC 9.10, Cabal, mpv built with the `kitty` video output, and Ghostty or kitty.
 
     cabal run lazyfin               # your server
-    cabal run lazyfin -- --demo     # no server
+    cabal run lazyfin -- --demo     # no server; test clips go in ~/.cache/lazyfin (9 MB)
     cabal run lazyfin -- --window   # play in mpv's own window instead
 
 To keep Cabal's store and index inside the project, export `CABAL_DIR="$PWD/.cabal-home"` first.
@@ -64,4 +64,3 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 - Frames are at most 1280 pixels wide (480 over SSH), sized when playback starts; enlarging the window
   scales them up.
 - `kill -9` or a crash sends Jellyfin no final "stopped" report.
-- In `--demo` with mpv, seeking does nothing: the generated video cannot be seeked.

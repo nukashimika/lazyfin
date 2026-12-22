@@ -4,6 +4,7 @@ module JellyfinSpec (spec) where
 
 import Codec.Picture (PixelRGB8 (..), encodePng, generateImage)
 import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.Chan
 import Control.Concurrent.MVar
 import Control.Exception (bracket, finally)
 import Control.Monad (forever)
@@ -16,7 +17,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef
 import Data.List (isInfixOf, nub)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text qualified as T
 import Jellyfin.Client
 import Jellyfin.Http
@@ -34,6 +35,12 @@ import System.Posix.Files (fileMode, getFileStatus, intersectFileModes)
 import System.Posix.Temp (mkdtemp)
 import System.Timeout (timeout)
 import Test.Hspec
+
+-- | The demo backend, writing its media somewhere that is thrown away.
+withDemo :: (Backend -> IO a) -> IO a
+withDemo k =
+  bracket (getTemporaryDirectory >>= \t -> mkdtemp (t </> "lazyfin-demo-")) removeDirectoryRecursive $ \dir ->
+    mockBackendIn dir >>= k
 
 fixture :: FilePath -> IO BL.ByteString
 fixture name = BL.readFile ("fixtures" </> name)
@@ -260,8 +267,7 @@ spec = describe "Jellyfin" $ do
       Left (Unreachable _) -> True
       _ -> False
 
-  it "mock: browses every source and remembers changes" $ do
-    backend <- mockBackend
+  it "mock: browses every source and remembers changes" $ withDemo $ \backend -> do
     Right ls <- libraries backend
     map libraryKind ls `shouldBe` [MovieLibrary, ShowLibrary, MusicLibrary, CollectionLibrary, PlaylistLibrary, LiveTvLibrary]
     let count source = either (const 0) pageTotal <$> browse backend source defaultQuery 0
@@ -305,23 +311,44 @@ spec = describe "Jellyfin" $ do
     asked "GET /Items/bare/Images/Primary" `shouldBe` 1
     filter ("/Images/" `isInfixOf`) requests `shouldSatisfy` all (not . ("fixture-token" `isInfixOf`) . takeWhile (/= '\r'))
 
-  -- Real mpv, no window: the demo must play on from the resume point at once.
-  it "mock: a resumed film is running within two seconds" $ do
-    backend <- mockBackend
+  -- Real mpv, no window: the demo must resume at once and seek like a real file.
+  it "mock: a resumed film is running within two seconds, and seeks" $ withDemo $ \backend -> do
     Right resumable <- resumeItems backend
     film : _ <- pure [i | i <- resumable, itemName i == "Paper Lanterns"]
     Right (request, _) <- preparePlayback backend film defaultOptions
-    running <- newEmptyMVar
+    seen <- newChan
     player <- startMpvWith defaultMpvConfig {extraArgs = ["--vo=null", "--ao=null"]} request $ \case
-      -- A second past the start: the status at load already claims the start itself.
-      Status s | statusPosition s >= playStart request + 1 -> () <$ tryPutMVar running (statusPosition s)
+      Status s -> writeChan seen s
       _ -> pure ()
-    reached <- timeout 3000000 (takeMVar running) `finally` (playerCommand player Quit >> playerWait player)
-    playStart request `shouldBe` 1260
-    reached `shouldSatisfy` maybe False (< 1270)
+    let await ok = timeout 3000000 (let go = readChan seen >>= \s -> if ok s then pure s else go in go)
+        between a b s = statusPosition s >= a && statusPosition s < b
+    flip finally (playerCommand player Quit >> playerWait player) $ do
+      -- A second past the start: the status at load already claims the start itself.
+      running <- await (between 1261 1270)
+      fmap statusDuration running `shouldBe` Just (Just 1800)
+      playerCommand player (SeekBy (-600))
+      back <- await (between 655 680)
+      back `shouldSatisfy` isJust
+      playerCommand player (SeekBy 300)
+      forward <- await (between 955 990)
+      forward `shouldSatisfy` isJust
 
-  it "mock: fills a dashboard and draws distinct artwork, sometimes none" $ do
-    backend <- mockBackend
+  it "mock: a song has its length and seeks" $ withDemo $ \backend -> do
+    Right (Page (song : _) _ _) <- browse backend (Songs (ItemId "music")) defaultQuery 0
+    Right (request, _) <- preparePlayback backend song defaultOptions
+    seen <- newChan
+    player <- startMpvWith defaultMpvConfig {extraArgs = ["--ao=null"]} request $ \case
+      Status s -> writeChan seen s
+      _ -> pure ()
+    let await ok = timeout 3000000 (let go = readChan seen >>= \s -> if ok s then pure s else go in go)
+    flip finally (playerCommand player Quit >> playerWait player) $ do
+      running <- await ((>= 1) . statusPosition)
+      fmap statusDuration running `shouldBe` Just (Just 180)
+      playerCommand player (SeekBy 120)
+      forward <- await ((>= 121) . statusPosition)
+      forward `shouldSatisfy` isJust
+
+  it "mock: fills a dashboard and draws distinct artwork, sometimes none" $ withDemo $ \backend -> do
     Right resumable <- resumeItems backend
     Right next <- nextUp backend
     (length resumable >= 12, length next >= 12) `shouldBe` (True, True)
