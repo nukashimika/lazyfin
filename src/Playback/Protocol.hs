@@ -19,6 +19,7 @@ import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Core.Types
+import Jellyfin.Http (stripApiKey)
 
 data MpvState = MpvState
   { loaded :: Bool,
@@ -187,15 +188,3 @@ encodeCommand s = \case
   where
     just = Just . cmd
     set name value = just [str "set_property", str name, value]
-
--- | Jellyfin puts @api_key@ into transcoding URLs. We authenticate by header,
--- so drop it: the URL is visible to mpv scripts and MPRIS.
-stripApiKey :: Text -> Text
-stripApiKey u = case T.breakOn "?" u of
-  (_, "") -> u
-  (base, query) ->
-    let kept = filter (not . isKey) (T.splitOn "&" (T.drop 1 query))
-     in if null kept then base else base <> "?" <> T.intercalate "&" kept
-  where
-    isKey p = T.toLower (T.takeWhile (/= '=') p) `elem` ["api_key", "apikey"]
-

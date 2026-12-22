@@ -27,7 +27,6 @@ import Jellyfin.Http
 import Jellyfin.Negotiate
 import Jellyfin.Remote
 import Jellyfin.Wire
-import Playback.Protocol (stripApiKey)
 import Network.HTTP.Client.TLS (newTlsManager)
 import System.Timeout (timeout)
 

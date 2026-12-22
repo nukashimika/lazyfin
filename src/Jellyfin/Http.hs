@@ -9,6 +9,7 @@ module Jellyfin.Http
   , normalizeServer
   , classify
   , statusError
+  , stripApiKey
   ) where
 
 import Control.Exception (Exception (..), try)
@@ -57,7 +58,7 @@ encoded = decodeUtf8Lenient . urlEncode True . encodeUtf8
 query :: [(Text, Text)] -> Text
 query = decodeUtf8Lenient . renderQuery True . encodeQuery
 
--- | For mpv. No commas: it splits its header list on them.
+-- | For the player. No commas: mpv splits its header list on them.
 tokenHeader :: Secret -> Secret
 tokenHeader (Secret token) = Secret ("Authorization: MediaBrowser Token=\"" <> encoded token <> "\"")
 
@@ -126,3 +127,15 @@ classify = \case
     _ -> BadResponse "invalid HTTP exchange"
   where
     firstLine e = T.takeWhile (/= '\n') (T.pack (displayException e))
+
+-- | Jellyfin puts @api_key@ into transcoding URLs. We authenticate by header,
+-- so drop it: URLs are not treated as secrets.
+stripApiKey :: Text -> Text
+stripApiKey u = case T.breakOn "?" u of
+  (_, "") -> u
+  (base, params) ->
+    let kept = filter (not . isKey) (T.splitOn "&" (T.drop 1 params))
+     in if null kept then base else base <> "?" <> T.intercalate "&" kept
+  where
+    isKey p = T.toLower (T.takeWhile (/= '=') p) `elem` ["api_key", "apikey"]
+
