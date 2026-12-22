@@ -1,0 +1,113 @@
+-- | Renders whole screens to text, to check what is actually shown.
+module UIDrawSpec (spec) where
+
+import Brick (renderWidget)
+import Data.Char (isAscii)
+import Data.Foldable (toList)
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import qualified Graphics.Vty as V
+import Graphics.Vty.PictureToSpans (displayOpsForPic)
+import Graphics.Vty.Span (SpanOp (..))
+import Test.Hspec
+
+import Core.Types
+import UI.Content (panelOverflow)
+import UI.Draw
+import UI.Layout (layout)
+import UI.Model
+import UI.State
+import UI.Theme
+import UIFixtures
+
+render :: (Int, Int) -> St -> String
+render size st = unlines (map (concatMap text . toList) (toList (displayOpsForPic picture size)))
+  where
+    picture = renderWidget (Just (themeMap False True 0)) (draw st{termSize = size}) size :: V.Picture
+    text = \case
+      TextSpan{textSpanText = t} -> TL.unpack t
+      Skip n -> replicate n ' '
+      RowEnd n -> replicate n ' '
+
+showing :: [Row] -> St
+showing rows =
+  initialState
+    { screen = Browse
+    , caps = allowed
+    , libs = [Library (ItemId "m") "Movies" MovieLibrary]
+    , dest = DFavorites
+    , views = [setRows rows (length rows) (newView 1 (PList Favorites) "Favorites" Nothing)]
+    }
+
+watched, partial :: Item
+watched = (movie "Seen"){itemPlayed = True, itemFavorite = True}
+partial = (movie "Half"){itemPosition = 3000, itemOverview = Just "An overview."}
+
+spec :: Spec
+spec = do
+  let st = showing [ItemRow partial, ItemRow watched]
+      ascii = st{prefs = defaultPrefs{prefAsciiOnly = True}}
+      sizes = [(200, 50), (120, 35), (80, 24), (60, 20)]
+
+  it "marks selection, progress, watched and favorite without colour" $ do
+    let screen' = render (120, 35) st
+    mapM_ (screen' `shouldContain`) ["▌◐ Half", "✓ Seen", "★", "50m left"]
+
+  it "keeps the sidebar at every size" $
+    mapM_ (\size -> mapM_ (render size st `shouldContain`) ["Home", "Movies", "Settings"]) sizes
+
+  it "uses only ASCII in ASCII mode" $ do
+    let screen' = render (120, 35) ascii
+    screen' `shouldSatisfy` all isAscii
+    screen' `shouldContain` ">~ Half"
+
+  it "shows a detail panel from 80 columns and a strip only when narrower but tall" $ do
+    -- A panel adds a second rule between regions; the strip does not.
+    let rules size = maximum (map (length . filter (== '│')) (lines (render size st)))
+    (rules (120, 35), rules (80, 24), rules (70, 30)) `shouldBe` (2, 2, 1)
+    render (70, 30) st `shouldContain` "An overview."
+    render (120, 35) st `shouldNotContain` "Play from start"
+
+  it "drops the bar, then the time, before cutting a title" $ do
+    let long = partial{itemName = "A Title Long Enough To Need The Room"}
+        home = (showing [ItemRow long]){dest = DHome}
+        at w = render (w, 20) home{views = [v{vPlace = PHome} | v <- views home]}
+    mapM_ (\w -> at w `shouldContain` T.unpack (itemName long)) [60, 70, 100]
+
+  it "gives the panel focus only when there is something to scroll" $ do
+    let l = layout st{termSize = (120, 35)}
+        long = showing [ItemRow partial{itemOverview = Just (T.replicate 500 "word ")}]
+    panelOverflow st{termSize = (120, 35)} l `shouldBe` 0
+    panelOverflow long{termSize = (120, 35)} l `shouldSatisfy` (> 0)
+
+  it "keeps every line within the terminal at small sizes" $
+    mapM_ (\size@(w, _) -> lines (render size st) `shouldSatisfy` all ((<= w) . length)) ((30, 8) : sizes)
+
+  it "lists only what the server allows in the keys" $ do
+    let keys c = render (120, 50) st{help = Just 0, caps = c}
+    keys allowed `shouldContain` "play on device"
+    keys forbidden `shouldNotContain` "play on device"
+    keys forbidden `shouldNotContain` "record"
+
+  it "shows a choice menu with its current value" $ do
+    let m = Menu "Sort" [Entry "Name" "" (Just True) (pure ()), Entry "Rating" "" (Just False) (pure ())] 0
+    let screen' = render (100, 20) st{menu = Just m}
+    screen' `shouldContain` "● Name"
+    screen' `shouldContain` "○ Rating"
+
+  it "says what is being played and how" $ do
+    let status = PlayerStatus 90 (Just 600) True [] 1.5 0 Nothing
+        playing' = Playing 1 partial (Just status) Nothing Nothing (Just Transcode) [] defaultOptions
+    render (100, 20) st{playing = Just playing'} `shouldContain` "1:30 / 10:00"
+    let now = showing (nowRows True [partial] 0)
+        screen' = render (120, 35) now{dest = DNow, playing = Just playing', views = [v{vPlace = PQueue} | v <- views now]}
+    mapM_ (screen' `shouldContain`) ["Paused", "Transcoding", "1.5×", "Muted", "Audio", "Subtitles"]
+
+  it "names states plainly" $ do
+    render (80, 20) (showing []) `shouldContain` "No favorites yet"
+    let failed' = st{views = [(newView 1 PHome "Home" Nothing){vLoad = LoadFailed TimedOut}]}
+    render (80, 20) failed' `shouldContain` "! Server timed"
+
+  it "offers both ways to sign in" $ do
+    let screen' = render (60, 20) initialState{screen = SignIn (newForm "http://host" "me" Nothing)}
+    mapM_ (screen' `shouldContain`) ["Sign in", "Quick Connect", "Password"]

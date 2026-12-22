@@ -1,0 +1,82 @@
+{
+  "Id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "Name": "Pilot",
+  "Type": "Episode",
+  "SeriesId": "11111111111111111111111111111111",
+  "SeriesName": "Example Show",
+  "SeasonId": "22222222222222222222222222222222",
+  "ParentIndexNumber": 1,
+  "IndexNumber": 2,
+  "ProductionYear": 2020,
+  "RunTimeTicks": 27000000000,
+  "CommunityRating": 8.1,
+  "OfficialRating": "TV-14",
+  "Genres": [
+    "Drama",
+    "Mystery"
+  ],
+  "Overview": "Fixture data.",
+  "UserData": {
+    "PlaybackPositionTicks": 6000000000,
+    "Played": false,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Key": "k",
+    "ItemId": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  },
+  "MediaStreams": [
+    {
+      "Type": "Video",
+      "Index": 0,
+      "IsExternal": false
+    },
+    {
+      "Type": "Audio",
+      "Index": 1,
+      "Language": "eng",
+      "DisplayTitle": "English",
+      "IsExternal": false
+    },
+    {
+      "Type": "Audio",
+      "Index": 2,
+      "Language": "fre",
+      "DisplayTitle": "French",
+      "IsExternal": false
+    },
+    {
+      "Type": "Subtitle",
+      "Index": 3,
+      "Language": "eng",
+      "DisplayTitle": "English",
+      "IsExternal": false
+    },
+    {
+      "Type": "Subtitle",
+      "Index": 4,
+      "Language": "ger",
+      "DisplayTitle": "German",
+      "IsExternal": true,
+      "DeliveryMethod": "External",
+      "IsExternalUrl": false,
+      "DeliveryUrl": "/Videos/x/src1/Subtitles/4/0/Stream.srt?ApiKey=fixture-token"
+    }
+  ],
+  "Chapters": [
+    {
+      "StartPositionTicks": 0,
+      "Name": "Opening"
+    },
+    {
+      "StartPositionTicks": 3000000000,
+      "Name": "Two"
+    }
+  ],
+  "People": [
+    {
+      "Name": "A Director",
+      "Type": "Director",
+      "Role": ""
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+module UIModelSpec (spec) where
+
+import Data.List (nub)
+import qualified Data.Sequence as Seq
+import qualified Graphics.Vty as V
+import Test.Hspec
+
+import Core.Types
+import UI.Keys
+import UI.Model
+import UIFixtures
+import qualified Data.Text as T
+
+spec :: Spec
+spec = do
+  describe "cursor" $ do
+    let view = setRows (homeRows [movie "a"] [] [movie "b"]) 0 (newView 1 PHome "Home" Nothing)
+    it "starts on the first selectable row and skips headings" $ do
+      selectedRow view `shouldBe` Just (ItemRow (movie "a"))
+      selectedRow (move 1 view) `shouldBe` Just (ItemRow (movie "b"))
+      selectedRow (move (-1) view) `shouldBe` selectedRow view
+    it "stays on the same item when the rows are reloaded" $ do
+      let rows names = map (ItemRow . movie) names
+          v = move 1 (setRows (rows ["a", "b"]) 2 (newView 1 PHome "" Nothing))
+      selectedItem (setRows (rows ["new", "a", "b"]) 3 v) `shouldBe` Just (movie "b")
+    it "asks for another page only near the end of a partial list" $ do
+      let v = setRows (replicate 100 (ItemRow (movie "a"))) 140 (newView 1 (PList Favorites) "" Nothing)
+      wantsMore v `shouldBe` False
+      wantsMore v{vCursor = 90} `shouldBe` True
+      wantsMore (appendRows (replicate 40 (ItemRow (movie "a"))) 140 v){vCursor = 139} `shouldBe` False
+    it "scrolls only as far as it takes to keep the cursor in view" $ do
+      scrollFor 10 100 0 0 `shouldBe` 0
+      scrollFor 10 100 8 0 `shouldBe` 1
+      scrollFor 10 100 5 3 `shouldBe` 3
+      scrollFor 10 100 99 0 `shouldBe` 90
+
+  describe "home" $ do
+    it "shows a few of each list and the way to the rest" $ do
+      let many = [movie (T.pack (show n)) | n <- [1 .. 9 :: Int]]
+          rows = homeRows many [] []
+      length [() | ItemRow _ <- rows] `shouldBe` 4
+      rows `shouldSatisfy` elem (NavRow "All in progress" PResume)
+    it "omits empty sections" $
+      homeRows [] [] [] `shouldBe` []
+    it "groups search results by kind" $
+      searchRows [(movie "s"){itemKind = Song}, movie "m"] `shouldBe` [Heading "Movies", ItemRow (movie "m"), Gap, Heading "Songs", ItemRow (movie "s"){itemKind = Song}]
+    it "lists Live TV in the sidebar only when allowed" $ do
+      let entries c = concat (destinations c False [Library (ItemId "tv") "Live TV" LiveTvLibrary])
+      entries allowed `shouldSatisfy` elem (DLibrary (Library (ItemId "tv") "Live TV" LiveTvLibrary))
+      entries forbidden `shouldSatisfy` all ((/= "Live TV") . destName)
+
+  describe "details" $ do
+    let d = Details [] [Chapter "One" 0] [stream 1 AudioTrack True, stream 2 SubtitleTrack False] [] []
+        rows caps = detailRows caps (movie "a"){itemPosition = 60} d
+        stream n k def = MediaStream n k "s" Nothing def
+    it "offers resume, play, and one line each for audio, subtitles and chapters" $
+      rows allowed `shouldSatisfy` \r -> all (`elem` r) [PlayRow 60, PlayRow 0, ChoiceRow CAudio, ChoiceRow CSubtitles, ChoiceRow CChapters]
+    it "hides transcoding when not allowed" $ do
+      rows allowed `shouldSatisfy` elem TranscodedRow
+      rows forbidden `shouldSatisfy` notElem TranscodedRow
+    it "plays the default audio stream until one is chosen" $ do
+      let both = d{detailStreams = [stream 1 AudioTrack False, stream 3 AudioTrack True]}
+      chosenAudio defaultPrefs both defaultOptions `shouldBe` Just (stream 3 AudioTrack True)
+      chosenAudio defaultPrefs both defaultOptions{optAudioStream = Just 1} `shouldBe` Just (stream 1 AudioTrack False)
+
+  describe "queries" $ do
+    it "reverses the order when chosen again" $
+      let once = chooseSort SortName defaultQuery
+       in (queryDescending once, queryDescending (chooseSort SortName once)) `shouldBe` (False, True)
+    it "never combines watched with unwatched" $
+      queryFilters (toggleFilter OnlyPlayed (toggleFilter OnlyUnplayed defaultQuery)) `shouldBe` [OnlyPlayed]
+    it "toggles a filter off" $
+      queryFilters (toggleFilter OnlyFavorites (toggleFilter OnlyFavorites defaultQuery)) `shouldBe` []
+
+  describe "text" $ do
+    it "removes control characters from server strings" $
+      clean "a\ESC[2Jb\n" `shouldBe` "a [2Jb "
+    it "has an ASCII form" $ asciiOnly "a · b… é" `shouldBe` "a - b~ ?"
+    it "formats times" $ do
+      clock 3723 `shouldBe` "1:02:03"
+      duration 6240 `shouldBe` "1h 44m"
+    it "steps through speeds and stops at the ends" $
+      (stepSpeed 1 1, stepSpeed (-1) 0.5, stepSpeed 1 2) `shouldBe` (1.25, 0.5, 2)
+
+  describe "keys" $ do
+    it "binds every action" $
+      nub [a | (k, m) <- everyKey, Just a <- [lookupAction k m]] `shouldSatisfy` \bound ->
+        all (`elem` bound) [minBound .. maxBound :: Action]
+    it "lists only permitted actions in help" $ do
+      let entries caps = concatMap (map snd . snd) (helpGroups caps)
+      entries forbidden `shouldSatisfy` \e -> all (`notElem` e) ["record", "devices", "play on device"]
+      entries allowed `shouldSatisfy` \e -> all (`elem` e) ["record", "devices", "play on device"]
+    it "has no empty selection in an empty view" $
+      selectedRow (newView 1 PQueue "" Nothing){vRows = Seq.empty} `shouldBe` Nothing
+  where
+    everyKey =
+      [(V.KChar c, m) | c <- '\t' : [' ' .. '~'], m <- [[], [V.MCtrl]]]
+        <> map (,[]) [V.KBackTab, V.KUp, V.KDown, V.KLeft, V.KRight, V.KEnter, V.KEsc, V.KBS, V.KDel, V.KHome, V.KEnd, V.KPageUp, V.KPageDown]

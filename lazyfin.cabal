@@ -1,0 +1,97 @@
+cabal-version: 3.0
+name:          lazyfin
+version:       0.1.0.0
+synopsis:      Keyboard-driven Jellyfin terminal client
+build-type:    Simple
+extra-source-files: fixtures/*.json
+
+common shared
+  default-language:   GHC2021
+  default-extensions: DerivingStrategies LambdaCase OverloadedStrings TupleSections
+  ghc-options:        -Wall
+  build-depends:
+    , base >=4.18 && <5
+    , aeson
+    , async
+    , base64-bytestring
+    , brick
+    , bytestring
+    , containers
+    , directory
+    , filepath
+    , http-client
+    , http-client-tls
+    , http-types
+    , JuicyPixels
+    , network
+    , process
+    , stm
+    , text
+    , time
+    , unix
+    , vector
+    , vty
+    , vty-crossplatform
+    , vty-unix
+    , random
+    , websockets
+    , wuss
+
+library
+  import:         shared
+  hs-source-dirs: src
+  exposed-modules:
+    Core.Queue
+    Core.Session
+    Core.Types
+    Jellyfin.Client
+    Jellyfin.Config
+    Jellyfin.Http
+    Jellyfin.Mock
+    Jellyfin.Negotiate
+    Jellyfin.Remote
+    Jellyfin.Wire
+    Playback.Mock
+    Playback.Mpv
+    Playback.Protocol
+    Terminal.Graphics
+    UI.App
+    UI.Base
+    UI.Browse
+    UI.Keys
+    UI.Menus
+    UI.Content
+    UI.Draw
+    UI.Layout
+    UI.SignInView
+    UI.Widgets
+    UI.Model
+    UI.Play
+    UI.SignIn
+    UI.State
+    UI.Theme
+
+executable lazyfin
+  import:         shared
+  hs-source-dirs: app
+  main-is:        Main.hs
+  ghc-options:    -threaded
+  build-depends:  lazyfin
+
+test-suite spec
+  import:         shared
+  type:           exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is:        Spec.hs
+  other-modules:
+    GraphicsSpec
+    JellyfinSpec
+    PlaybackSpec
+    QueueSpec
+    SessionSpec
+    UIDrawSpec
+    UIFixtures
+    UIModelSpec
+  build-tool-depends: hspec-discover:hspec-discover
+  ghc-options:    -threaded
+  build-depends:  lazyfin, hspec, QuickCheck

@@ -1,0 +1,235 @@
+-- | The queue, the local player and control of or by other sessions.
+module UI.Play where
+
+import Brick
+import Control.Concurrent (forkIO)
+import Control.Concurrent.Async (async)
+import Control.Monad
+import Control.Monad.IO.Class
+import Data.List (findIndex)
+import Data.Maybe (isJust)
+import Data.Text (Text)
+import qualified Data.Text as T
+import System.Random (newStdGen)
+
+import qualified Core.Queue as Q
+import Core.Session (playItem)
+import Core.Types
+import UI.Base
+import UI.Browse
+import UI.Model
+import UI.State
+
+-- | Replace the queue and play from the given index.
+playItems :: Env -> PlayOptions -> Bool -> [Item] -> Int -> M ()
+playItems env opts fromStart items i = do
+  repeating <- gets (maybe Q.RepeatOff Q.repeatMode . queue)
+  case Q.fromList items i of
+    Nothing -> info "Nothing to play"
+    Just q -> do
+      modify $ \st -> st{queue = Just (Q.setRepeat repeating q)}
+      startCurrent env opts fromStart
+      -- Video takes you to the controls; music plays on while you browse.
+      when (itemKind (Q.current q) /= Song) $ do
+        switchDest env DNow
+        modify $ \st -> st{cinema = integrated env}
+
+startCurrent :: Env -> PlayOptions -> Bool -> M ()
+startCurrent env opts fromStart =
+  gets (fmap Q.current . queue) >>= mapM_ (\item -> do
+    command Quit
+    i <- freshId
+    let wanted = if fromStart then item{itemPosition = 0} else item
+        -- The request says how the item is delivered; note it on the way to the player.
+        noting delivery emit = do
+          post env . Msg . withPlaying i $ \p ->
+            Just p{pMethod = Just (playMethod delivery), pChapters = playChapters delivery}
+          startPlayer env delivery emit
+    starting <- liftIO . async $ do
+      r <- safely (playItem (backend env) noting wanted opts (post env . Msg . played env i))
+      post env (Msg (started env i r))
+      pure r
+    modify $ \st -> st{playing = Just (Playing i item Nothing Nothing (Just starting) Nothing [] opts), notice = Nothing}
+    syncQueue)
+
+-- | Start the current entry again, from where it is, with other options.
+restartWith :: Env -> PlayOptions -> M ()
+restartWith env opts =
+  gets playing >>= mapM_ (\p -> do
+    let position = maybe (itemPosition (pItem p)) statusPosition (pStatus p)
+    patchItem (itemId (pItem p)) (\i -> i{itemPosition = position})
+    startCurrent env opts False)
+
+withPlaying :: Int -> (Playing -> Maybe Playing) -> M ()
+withPlaying i f = modify $ \st -> case playing st of
+  Just p | pId p == i -> st{playing = f p}
+  _ -> st
+
+isCurrent :: Int -> M Bool
+isCurrent i = gets ((== Just i) . fmap pId . playing)
+
+started :: Env -> Int -> Either ApiError Player -> M ()
+started env i result = do
+  current <- isCurrent i
+  case result of
+    Right p
+      | current -> withPlaying i (\now -> Just now{pPlayer = Just p})
+      | otherwise -> liftIO (playerCommand p Quit) -- replaced while it was still starting
+    Left e -> when current $ do
+      modify $ \st -> st{playing = Nothing}
+      syncQueue
+      leaveCinema env
+      failed env e
+
+played :: Env -> Int -> PlayerEvent -> M ()
+played env i = \case
+  Status s -> withPlaying i (\now -> Just now{pStatus = Just s})
+  Ended reason -> do
+    current <- isCurrent i
+    when current $ do
+      was <- gets (fmap pItem . playing)
+      modify $ \st -> (everyView (\v -> v{vStale = True}) st){playing = Nothing}
+      syncQueue
+      case reason of
+        Failed why -> problem ("Playback failed: " <> why)
+        Finished -> advance env was
+        Stopped -> pure ()
+      gets (isJust . playing) >>= \going -> unless going (leaveCinema env)
+      topView >>= mapM_ (\v -> unless (vPlace v `elem` [PQueue, PDevices, PSettings]) (reload env))
+
+-- | Back to where the video was chosen from.
+leaveCinema :: Env -> M ()
+leaveCinema env = do
+  st <- get
+  when (cinema st) $ do
+    put st{cinema = False, bare = False, menu = Nothing}
+    when (dest st == DNow) $ switchDest env (cameFrom st)
+
+-- | Music always continues; video only when autoplay is on.
+advance :: Env -> Maybe Item -> M ()
+advance env was = do
+  st <- get
+  let music = fmap itemKind was == Just Song
+  when (music || prefAutoplayNext (prefs st)) $
+    forM_ (queue st >>= Q.finished) $ \q -> do
+      put st{queue = Just q, playing = Nothing, notice = Nothing}
+      startCurrent env defaultOptions (music || Q.repeatMode q == Q.RepeatOne)
+
+skipBy :: Env -> Int -> M ()
+skipBy env n =
+  gets queue >>= \case
+    Nothing -> pure ()
+    Just q -> case Q.skip n q of
+      Nothing -> info (if n > 0 then "End of queue" else "Start of queue")
+      Just q' -> do
+        modify $ \st -> st{queue = Just q'}
+        startCurrent env defaultOptions (itemKind (Q.current q') == Song)
+
+jumpTo :: Env -> Int -> M ()
+jumpTo env n = do
+  modify $ \st -> st{queue = Q.jump n <$> queue st}
+  startCurrent env defaultOptions False
+
+-- | Play one item. An episode brings the rest of its series along as the queue.
+playOne :: Env -> PlayOptions -> Bool -> Item -> M ()
+playOne env opts fromStart item = do
+  playItems env opts fromStart [item] 0
+  forM_ (itemSeriesId item) $ \series ->
+    when (itemKind item == Episode) $
+      api env (collect (backend env) 2 (PList (Children series))) $ \episodes -> do
+        alone <- gets (maybe False (\q -> map itemId (Q.items q) == [itemId item]) . queue)
+        forM_ (findIndex ((== itemId item) . itemId) episodes) $ \at ->
+          when alone $ do
+            modify $ \st -> st{queue = queue st >>= \q -> Q.setRepeat (Q.repeatMode q) <$> Q.fromList episodes at}
+            syncQueue
+
+-- | Everything playable under a place, descending at most @depth@ levels.
+collect :: Backend -> Int -> Place -> IO (Either ApiError [Item])
+collect be depth = \case
+  PList source ->
+    browseUpTo be source defaultQuery maxBound >>= \case
+      Left e -> pure (Left e)
+      Right page -> fmap concat . sequence <$> mapM expand (pageItems page)
+  _ -> pure (Right [])
+  where
+    expand i
+      | playable (itemKind i) && itemKind i /= Channel = pure (Right [i])
+      | depth > 0, Just place <- openPlace i = collect be (depth - 1) place
+      | otherwise = pure (Right [])
+
+-- | Run @k@ on the item itself, or on everything inside it.
+withPlayables :: Env -> Item -> ([Item] -> M ()) -> M ()
+withPlayables env item k
+  | playable (itemKind item) = k [item]
+  | Just place <- openPlace item = api env (collect (backend env) 2 place) k
+  | otherwise = pure ()
+
+enqueueItems :: Bool -> [Item] -> M ()
+enqueueItems next new = do
+  modify $ \st ->
+    st
+      { queue = case (queue st, new) of
+          (Nothing, _) -> Q.fromList new 0
+          (Just q, _)
+            | next -> Just (foldr Q.playNext q new)
+            | otherwise -> Just (foldl (flip Q.enqueue) q new)
+      }
+  syncQueue
+  info $ case new of
+    [] -> "Nothing to add"
+    [one] -> (if next then "Playing next: " else "Queued: ") <> itemName one
+    _ -> "Queued " <> tshow (length new) <> " items"
+
+removeQueued :: Int -> M ()
+removeQueued n = modify (\st -> st{queue = Q.remove n <$> queue st}) >> syncQueue
+
+shuffleQueue :: M ()
+shuffleQueue = do
+  gen <- liftIO newStdGen
+  modify $ \st -> st{queue = Q.shuffle gen <$> queue st}
+  syncQueue
+  info "Shuffled what comes next"
+
+cycleRepeat :: M ()
+cycleRepeat =
+  modify $ \st -> st{queue = (\q -> Q.setRepeat (next (Q.repeatMode q)) q) <$> queue st}
+  where
+    next = \case
+      Q.RepeatOff -> Q.RepeatAll
+      Q.RepeatAll -> Q.RepeatOne
+      Q.RepeatOne -> Q.RepeatOff
+
+setSpeed :: Env -> Double -> M ()
+setSpeed env x = do
+  command (SetSpeed x)
+  savePreferences env (\p -> p{prefSpeed = x})
+
+changeVolume :: Int -> M ()
+changeVolume d =
+  gets (\st -> playing st >>= pStatus) >>= mapM_ (command . SetVolume . max 0 . min 100 . (+ d) . statusVolume)
+
+-- * Remote control
+
+-- | What another client asked us to do.
+incoming :: Env -> Incoming -> M ()
+incoming env = \case
+  IncomingPlay items -> playItems env defaultOptions False items 0
+  IncomingCommand c -> command c
+  IncomingNext -> skipBy env 1
+  IncomingPrevious -> skipBy env (-1)
+  IncomingMessage t -> info t
+
+startListening :: Env -> M ()
+startListening env = do
+  tid <- liftIO . forkIO $ listenRemote (backend env) (post env . Msg . incoming env)
+  modify $ \st -> st{listener = Just tid}
+
+sendTo :: Env -> RemoteSession -> RemoteCommand -> M ()
+sendTo env session c
+  | not (remoteControllable session) = problem (remoteDevice session <> " cannot be controlled")
+  | otherwise = api env (sendRemote (backend env) (remoteId session) c) $ \() -> do
+      info ("Sent to " <> remoteDevice session)
+      refresh env
+
+nonBlank :: Text -> Maybe Text
+nonBlank t = if T.null (T.strip t) then Nothing else Just (T.strip t)

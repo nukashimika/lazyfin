@@ -1,0 +1,39 @@
+{
+  "Items": [
+    {
+      "Id": "a1",
+      "Name": "Movies",
+      "Type": "CollectionFolder",
+      "CollectionType": "movies"
+    },
+    {
+      "Id": "a2",
+      "Name": "Shows",
+      "Type": "CollectionFolder",
+      "CollectionType": "tvshows"
+    },
+    {
+      "Id": "a3",
+      "Name": "Music",
+      "Type": "CollectionFolder",
+      "CollectionType": "music"
+    },
+    {
+      "Id": "a4",
+      "Name": "Mixed",
+      "Type": "CollectionFolder"
+    },
+    {
+      "Id": "a5",
+      "Name": "Live TV",
+      "CollectionType": "livetv"
+    },
+    {
+      "Id": "a6",
+      "Name": "Books",
+      "CollectionType": "books"
+    }
+  ],
+  "TotalRecordCount": 6,
+  "StartIndex": 0
+}

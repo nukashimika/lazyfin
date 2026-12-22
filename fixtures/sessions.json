@@ -1,0 +1,2 @@
+[ { "Id": "s1", "DeviceId": "other", "DeviceName": "TV", "Client": "Android TV", "UserName": "demo", "SupportsRemoteControl": true,
+    "NowPlayingItem": { "Id": "x", "Name": "Pilot" }, "PlayState": { "PositionTicks": 600000000, "IsPaused": true } } ]

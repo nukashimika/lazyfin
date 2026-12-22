@@ -1,0 +1,18 @@
+{
+  "PlaySessionId": "ps1",
+  "MediaSources": [
+    {
+      "Id": "src1",
+      "Container": "mkv",
+      "SupportsDirectPlay": true,
+      "DefaultAudioStreamIndex": 1,
+      "MediaStreams": [
+        { "Type": "Video", "Index": 0, "IsExternal": false },
+        { "Type": "Audio", "Index": 1, "Language": "eng", "DisplayTitle": "English", "IsExternal": false },
+        { "Type": "Audio", "Index": 2, "Language": "fre", "DisplayTitle": "French", "IsExternal": false },
+        { "Type": "Subtitle", "Index": 3, "Language": "eng", "DisplayTitle": "English", "IsExternal": false },
+        { "Type": "Subtitle", "Index": 4, "Language": "ger", "DisplayTitle": "German", "IsExternal": true, "DeliveryMethod": "External", "IsExternalUrl": false, "DeliveryUrl": "/Videos/x/src1/Subtitles/4/0/Stream.srt?ApiKey=fixture-token" }
+      ]
+    }
+  ]
+}

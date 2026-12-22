@@ -1,0 +1,159 @@
+-- | The application state shared by drawing and event handling.
+module UI.State where
+
+import Brick (EventM)
+import Brick.Widgets.Edit (Editor, editorText)
+import Control.Concurrent (ThreadId)
+import Control.Concurrent.Async (Async)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import Data.Time (TimeZone, utc)
+
+import Core.Queue (Queue)
+import Core.Types
+import qualified Terminal.Graphics as Graphics
+import UI.Model
+
+data Name
+  = ServerField | UserField | PasswordField | SignInButton | QuickButton | FoundEntry Int
+  | PromptField | SearchField | RowCursor | MenuCursor
+  deriving stock (Eq, Ord, Show)
+
+type M = EventM Name St
+
+-- | Every asynchronous result is the action it causes.
+newtype Msg = Msg (M ())
+
+data Env = Env
+  { backend :: Backend
+  , startPlayer :: StartPlayer
+  , post :: Msg -> IO () -- ^ never blocks
+  , graphics :: Maybe Graphics.Screen -- ^ a terminal that shows real images
+  , integrated :: Bool -- ^ video plays inside this terminal
+  }
+
+data Form = Form
+  { fServer, fUser, fPassword :: Editor Text Name
+  , fFocus :: Name
+  , fBusy :: Bool
+  , fError :: Maybe Text
+  , fFound :: [FoundServer]
+  , fCode :: Maybe (Text, ThreadId) -- ^ Quick Connect code awaiting approval
+  , fAttempt :: Int -- ^ drops replies to abandoned sign-ins
+  }
+
+newForm :: Text -> Text -> Maybe Text -> Form
+newForm server user err =
+  Form
+    (editorText ServerField (Just 1) server)
+    (editorText UserField (Just 1) user)
+    (editorText PasswordField (Just 1) "")
+    focus
+    False
+    err
+    []
+    Nothing
+    0
+  where
+    focus
+      | server == "" = ServerField
+      | user == "" = UserField
+      | otherwise = PasswordField
+
+-- | The region keys act on. 'FSearch' is typing into the search field.
+data Focus = FSide | FSearch | FMain | FPanel
+  deriving stock (Eq, Show)
+
+-- | A poster asked for; 'Nothing' inside 'Fetched' means the item has none.
+data Art = Fetching | Fetched (Maybe Poster)
+
+data Screen = Connecting | SignIn Form | Browse
+
+-- | A short list of choices shown beside the list.
+data Menu = Menu
+  { mTitle :: Text
+  , mEntries :: [Entry]
+  , mCursor :: Int
+  }
+
+data Entry = Entry
+  { eLabel :: Text
+  , eDetail :: Text
+  , eChecked :: Maybe Bool
+  , eRun :: M () -- ^ the menu is closed first
+  }
+
+-- | One line of text input.
+data Prompt = Prompt
+  { prLabel :: Text
+  , prEditor :: Editor Text Name
+  , prSubmit :: Text -> M ()
+  }
+
+data Notice = Info Text | Problem Text
+  deriving stock (Eq, Show)
+
+data Playing = Playing
+  { pId :: Int -- ^ tags events, so a replaced player's events are ignored
+  , pItem :: Item
+  , pStatus :: Maybe PlayerStatus
+  , pPlayer :: Maybe Player
+  , pStart :: Maybe (Async (Either ApiError Player))
+  , pMethod :: Maybe PlayMethod
+  , pChapters :: [Chapter]
+  , pOptions :: PlayOptions -- ^ what this play was asked for, to restart it with one change
+  }
+
+data St = St
+  { screen :: Screen
+  , account :: Maybe Account
+  , views :: [View] -- ^ innermost first; never empty while browsing
+  , prompt :: Maybe Prompt
+  , menu :: Maybe Menu
+  , help :: Maybe Int -- ^ scroll offset while the keys are shown
+  , notice :: Maybe Notice
+  , playing :: Maybe Playing
+  , queue :: Maybe (Queue Item)
+  , prefs :: Prefs
+  , caps :: Capabilities
+  , listener :: Maybe ThreadId -- ^ receives remote control
+  , noColor :: Bool
+  , zone :: TimeZone
+  , nextId :: Int
+  , dest :: Dest
+  , stash :: [(Dest, [View])] -- ^ the views of destinations not showing
+  , libs :: [Library]
+  , focus :: Focus
+  , sideAt :: Int -- ^ sidebar cursor
+  , cameFrom :: Dest -- ^ where Now playing returns to
+  , searchEd :: Editor Text Name
+  , searchGen :: Int -- ^ drops searches overtaken by typing
+  , termSize :: (Int, Int)
+  , richColor :: Bool -- ^ 256 colours or more: the Dusk theme and posters
+  , trueColor :: Bool -- ^ 24-bit colour
+  , target :: Maybe RemoteSession -- ^ the device the playback keys act on
+  , panelAt :: Int -- ^ how far the focused panel is scrolled
+  , posters :: Map (ItemId, Int, Int) Art
+  , gridOff :: Bool -- ^ the user chose lists over poster tiles
+  , cellPx :: Maybe (Int, Int) -- ^ pixel size of a cell, when posters are real images
+  , artIds :: Map (ItemId, Int, Int) Int -- ^ posters held by the terminal
+  , cinema :: Bool -- ^ the video fills the screen
+  , bare :: Bool -- ^ cinema without controls
+  , watchable :: Bool -- ^ video plays inside this terminal
+  }
+
+-- | Nothing is offered until the server says it is allowed.
+noCapabilities :: Capabilities
+noCapabilities = Capabilities False False False False ""
+
+initialState :: St
+initialState =
+  St
+    { screen = Connecting, account = Nothing, views = [], prompt = Nothing, menu = Nothing, help = Nothing
+    , notice = Nothing, playing = Nothing, queue = Nothing, prefs = defaultPrefs, caps = noCapabilities
+    , listener = Nothing, noColor = False, zone = utc, nextId = 0
+    , dest = DHome, stash = [], libs = [], focus = FMain, sideAt = 0, cameFrom = DHome
+    , searchEd = editorText SearchField (Just 1) "", searchGen = 0, termSize = (80, 24)
+    , richColor = False, trueColor = False, target = Nothing, panelAt = 0, posters = Map.empty, gridOff = False, cellPx = Nothing, artIds = Map.empty, cinema = False, bare = False, watchable = False
+    }

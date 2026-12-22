@@ -1,0 +1,391 @@
+{- | The only code that speaks the Kitty graphics protocol.
+
+Lazyfin is the single writer to the terminal. Vty's output and our image
+commands share one lock; mpv writes into a pipe and only its pixel data is
+forwarded, inside commands built here.
+-}
+module Terminal.Graphics
+  ( Info (..)
+  , detect
+  , Screen
+  , newScreen
+  , screenInfo
+  , buildVty
+  , Rect (..)
+  , Frame (..)
+  , setVideo
+  , showFrame
+  , endVideo
+  , renderSize
+  , setSize
+  , videoArgs
+  , sendImage
+  , dropImages
+  , placeholderRows
+  , release
+    -- * Pure parts, for tests
+  , parseFrames
+  , fit
+  ) where
+
+import Control.Applicative ((<|>))
+import Control.Concurrent.MVar
+import Control.Exception
+import Control.Monad
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Base64 as B64
+import qualified Data.ByteString.Char8 as B
+import Data.IORef
+import Data.Maybe (fromMaybe)
+import qualified Data.Text as T
+import qualified Graphics.Vty as V
+import Graphics.Vty.Platform.Unix.Input (buildInput)
+import Graphics.Vty.Platform.Unix.Output (buildOutput)
+import Graphics.Vty.Platform.Unix.Settings (defaultSettings)
+import System.Directory (removeFile)
+import System.Environment (lookupEnv)
+import System.IO (hFlush, stdout)
+import System.Posix.IO (fdReadBuf, fdWriteBuf, stdInput, stdOutput)
+import System.Posix.Process (getProcessID)
+import System.Posix.Terminal
+import System.Posix.Types (Fd)
+import System.Timeout (timeout)
+import Foreign (allocaBytes, castPtr, plusPtr)
+import Control.Concurrent (threadWaitRead)
+
+-- | What the terminal told us about itself.
+data Info = Info
+  { cellWidth, cellHeight :: Int -- ^ pixels
+  , sharedMemory :: Bool -- ^ the terminal can read our POSIX shared memory
+  , placeholders :: Bool -- ^ images can be laid out as text cells
+  }
+  deriving stock (Eq, Show)
+
+-- | A region in character cells, zero-based.
+data Rect = Rect {rLeft, rTop, rCols, rRows :: Int}
+  deriving stock (Eq, Show)
+
+-- | RGB24 pixels, still base64: inline, or the name of a shared memory object.
+data Frame = Frame {fWidth, fHeight :: Int, fShared :: Bool, fData :: B.ByteString}
+  deriving stock (Eq, Show)
+
+data Video = Video
+  { region :: Maybe Rect
+  , newest :: Maybe Frame
+  , shown :: Maybe Int -- ^ the image holding the frame on screen
+  , copies :: Int -- ^ shared objects made so far
+  , shmName :: Maybe FilePath
+  }
+
+data Screen = Screen
+  { screenInfo :: Info
+  , lock :: MVar ()
+  , video :: IORef Video
+  , cells :: IORef (Int, Int) -- ^ terminal columns and rows
+  }
+
+noVideo :: Video
+noVideo = Video Nothing Nothing Nothing 0 Nothing
+
+newScreen :: Info -> IO Screen
+newScreen info = Screen info <$> newMVar () <*> newIORef noVideo <*> newIORef (80, 24)
+
+setSize :: Screen -> (Int, Int) -> IO ()
+setSize screen = writeIORef (cells screen)
+
+-- * Detection
+
+-- | Ask the terminal. Call before Vty owns it; Nothing means no Kitty graphics.
+detect :: IO (Maybe Info)
+detect = do
+  tty <- queryTerminal stdInput
+  if not tty then pure Nothing else do
+    pid <- getProcessID
+    let probe = "lazyfin-probe-" <> show pid
+    ssh <- lookupEnv "SSH_CONNECTION"
+    BS.writeFile ("/dev/shm/" <> probe) (BS.pack [0, 0, 0]) `catch` \(_ :: IOException) -> pure ()
+    old <- getTerminalAttributes stdInput
+    let raw = foldl withoutMode old [ProcessInput, EnableEcho]
+    reply <-
+      bracket_ (setTerminalAttributes stdInput raw Immediately) (setTerminalAttributes stdInput old Immediately) $ do
+        hFlush stdout
+        writeAll $
+          "\ESC_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\ESC\\"
+            <> "\ESC_Gi=32,s=1,v=1,a=q,t=s,f=24;" <> B64.encode (B.pack ('/' : probe)) <> "\ESC\\"
+            <> "\ESC[16t\ESC[c" -- every terminal answers the last one
+        readReply ""
+    removeFile ("/dev/shm/" <> probe) `catch` \(_ :: IOException) -> pure ()
+    program <- lookupEnv "TERM_PROGRAM"
+    term <- lookupEnv "TERM"
+    kittyWindow <- lookupEnv "KITTY_WINDOW_ID"
+    let answered i = ("\ESC_Gi=" <> i <> ";OK") `B.isInfixOf` reply
+        (cw, ch) = fromMaybe (8, 16) (cellPixels reply)
+        cells = program == Just "ghostty" || term `elem` [Just "xterm-kitty", Just "xterm-ghostty"] || kittyWindow /= Nothing
+    pure $ if answered "31" then Just (Info cw ch (answered "32" && ssh == Nothing) cells) else Nothing
+  where
+    readReply acc
+      | deviceAttributes acc = pure acc
+      | otherwise =
+          timeout 1000000 (readSome stdInput) >>= \case
+            Just chunk | not (B.null chunk) -> readReply (acc <> chunk)
+            _ -> pure acc
+    deviceAttributes s = case B.breakSubstring "\ESC[?" s of
+      (_, rest) -> 'c' `B.elem` rest
+
+-- | The reply to @CSI 16 t@ is @CSI 6 ; height ; width t@.
+cellPixels :: B.ByteString -> Maybe (Int, Int)
+cellPixels s = do
+  let (_, rest) = B.breakSubstring "\ESC[6;" s
+  (h, after) <- B.readInt (B.drop 4 rest)
+  (w, _) <- B.readInt (B.drop 1 after)
+  if w > 0 && h > 0 then Just (w, h) else Nothing
+
+readSome :: Fd -> IO B.ByteString
+readSome fd = do
+  threadWaitRead fd
+  allocaBytes 256 $ \buf -> do
+    got <- fdReadBuf fd buf 256
+    BS.packCStringLen (castPtr buf, fromIntegral got)
+
+writeAll :: B.ByteString -> IO ()
+writeAll bytes = BS.useAsCStringLen bytes $ \(start, len) -> go (castPtr start) len
+  where
+    go _ 0 = pure ()
+    go p left = do
+      wrote <- fromIntegral <$> fdWriteBuf stdOutput p (fromIntegral left)
+      go (p `plusPtr` wrote) (left - wrote)
+
+-- * Sharing the terminal with Vty
+
+-- | A Vty whose writes take our lock and keep the video placed after a redraw.
+buildVty :: Screen -> IO V.Vty
+buildVty screen = do
+  settings <- defaultSettings
+  input <- buildInput V.defaultConfig settings
+  out <- buildOutput V.defaultConfig settings
+  V.mkVtyFromPair input out
+    { V.outputByteBuffer = \bytes -> withMVar (lock screen) $ \_ -> do
+        V.outputByteBuffer out bytes
+        readIORef (video screen) >>= writeAll . place (screenInfo screen)
+    }
+
+-- * Video
+
+{- | The largest cell rectangle inside @area@ with the frame's aspect ratio,
+centred.
+-}
+fit :: Info -> Rect -> (Int, Int) -> Rect
+fit info (Rect x y cols rows) (w, h) = Rect (x + (cols - c) `div` 2) (y + (rows - r) `div` 2) c r
+  where
+    boxW = fromIntegral (cols * cellWidth info) :: Double
+    boxH = fromIntegral (rows * cellHeight info)
+    scale = min (boxW / fromIntegral (max 1 w)) (boxH / fromIntegral (max 1 h))
+    cells size cell limit = max 1 (min limit (round (fromIntegral size * scale / fromIntegral cell)))
+    c = cells w (cellWidth info) cols
+    r = cells h (cellHeight info) rows
+
+-- | Run a graphics command with the cursor at the frame's place, then put it back.
+positioned :: Info -> Rect -> Frame -> (B.ByteString -> B.ByteString) -> B.ByteString
+positioned info area f command =
+  "\ESC7\ESC[" <> n (y + 1) <> ";" <> n (x + 1) <> "H"
+    <> command ("c=" <> n c <> ",r=" <> n r <> ",C=1,z=-1")
+    <> "\ESC8"
+  where
+    Rect x y c r = fit info area (fWidth f, fHeight f)
+
+-- | Re-display the pixels already sent; cheap, and needed after a redraw.
+place :: Info -> Video -> B.ByteString
+place info v = case (region v, shown v, newest v) of
+  (Just area, Just i, Just f) -> positioned info area f $ \geometry -> apc ("a=p,i=" <> n i <> ",p=1,q=2," <> geometry) ""
+  _ -> ""
+
+-- | Where the video goes; Nothing hides it (the pixels are kept).
+setVideo :: Screen -> Maybe Rect -> IO ()
+setVideo screen area = withMVar (lock screen) $ \_ -> do
+  v <- readIORef (video screen)
+  unless (region v == area) $ do
+    let v' = v{region = area}
+    writeIORef (video screen) v'
+    writeAll $ case area of
+      Nothing | Just i <- shown v -> apc ("a=d,d=i,i=" <> n i <> ",q=2") ""
+      _ -> place (screenInfo screen) v'
+
+{- | Each frame goes into whichever of two images is not on screen, and the old
+one is removed only afterwards: a terminal drops an image the moment it starts
+receiving a new one under the same number.
+
+mpv rewrites one shared object for every frame, while the terminal reads at its
+own pace and unlinks what it has read. So each frame is copied into an object of
+our own, used once.
+-}
+showFrame :: Screen -> Frame -> IO ()
+showFrame screen f = withMVar (lock screen) $ \_ -> do
+  v <- readIORef (video screen)
+  let mpvObject = if fShared f then decodeName (fData f) else Nothing
+      v' = v{shmName = mpvObject <|> shmName v}
+  case region v of
+    -- Not on screen: dropped.
+    Nothing -> writeIORef (video screen) v'{newest = Just f}
+    Just area -> do
+      pixels <- case mpvObject of
+        Nothing -> pure (if fShared f then Nothing else Just (fData f))
+        Just path -> do
+          raw <- (Just <$> BS.readFile path) `catch` \(_ :: IOException) -> pure Nothing
+          case raw of
+            -- A short read means mpv was between frames.
+            Just bytes | BS.length bytes >= fWidth f * fHeight f * 3 -> do
+              name <- ownName (copies v)
+              BS.writeFile ("/dev/shm/" <> name) bytes
+              -- The terminal has normally unlinked it; this bounds what a slow one can pile up.
+              ownName (copies v - kept) >>= remove . ("/dev/shm/" <>)
+              pure (Just (B64.encode (B.pack ('/' : name))))
+            _ -> pure Nothing
+      case pixels of
+        Nothing -> writeIORef (video screen) v'
+        Just payload -> do
+          let next = if shown v == Just 1 then 2 else 1
+              header geometry =
+                "a=T,f=24,s=" <> n (fWidth f) <> ",v=" <> n (fHeight f) <> ",i=" <> n next <> ",p=1,q=2," <> geometry
+                  <> (if fShared f then ",t=s" else "")
+              send geometry
+                | fShared f = apc (header geometry) payload
+                | otherwise = chunked (header geometry) payload
+              old = maybe "" (\i -> apc ("a=d,d=i,i=" <> n i <> ",q=2") "") (shown v)
+          writeAll (positioned (screenInfo screen) area f send <> old)
+          writeIORef (video screen) v'{newest = Just f, shown = Just next, copies = copies v + 1}
+  where
+    decodeName = either (const Nothing) (Just . ("/dev/shm" <>) . B.unpack) . B64.decode
+
+-- | How many of our shared objects may exist at once.
+kept :: Int
+kept = 8
+
+ownName :: Int -> IO String
+ownName k = (\pid -> "lazyfin-" <> show pid <> "-" <> show k) <$> getProcessID
+
+remove :: FilePath -> IO ()
+remove path = removeFile path `catch` \(_ :: IOException) -> pure ()
+
+-- | Playback is over: free the images and mpv's shared memory object.
+endVideo :: Screen -> IO ()
+endVideo screen = withMVar (lock screen) $ \_ -> do
+  v <- readIORef (video screen)
+  writeAll (apc "a=d,d=I,i=1,q=2" "" <> apc "a=d,d=I,i=2,q=2" "")
+  mapM_ remove (shmName v)
+  forM_ [copies v - kept .. copies v] (ownName >=> remove . ("/dev/shm/" <>))
+  writeIORef (video screen) noVideo{region = region v, copies = copies v}
+
+{- | The pixel size mpv should render for a region of this many cells. Capped:
+inline transfer costs bandwidth, and past 720p the terminal only works harder.
+-}
+renderSize :: Info -> (Int, Int) -> (Int, Int)
+renderSize info (cols, rows) = (even' (scaled w), even' (scaled h))
+  where
+    w = cols * cellWidth info
+    h = rows * cellHeight info
+    limit = if sharedMemory info then 1280 else 480 :: Int
+    shrink = min 1 (fromIntegral limit / fromIntegral (max 1 w)) :: Double
+    scaled v = round (fromIntegral v * shrink)
+    even' v = max 2 (v - v `mod` 2)
+
+-- | What makes mpv render for this terminal, into its standard output.
+videoArgs :: Screen -> IO [String]
+videoArgs screen = do
+  (cols, rows) <- readIORef (cells screen)
+  let info = screenInfo screen
+      (w, h) = renderSize info (cols, max 1 (rows - 2))
+  pure
+    [ "--vo=kitty"
+    , "--vo-kitty-use-shm=" <> (if sharedMemory info then "yes" else "no")
+    , "--vo-kitty-width=" <> show w
+    , "--vo-kitty-height=" <> show h
+    , "--vo-kitty-cols=" <> show cols
+    , "--vo-kitty-rows=" <> show rows
+    , "--vo-kitty-alt-screen=no"
+    , "--vo-kitty-config-clear=no"
+    , "--force-window=no"
+    , "--sws-fast=yes"
+    ]
+
+{- | Pull complete frames out of mpv's output, returning the unfinished tail.
+Cursor movement, mode changes and deletes are all discarded.
+-}
+parseFrames :: B.ByteString -> ([Frame], B.ByteString)
+parseFrames input = case B.breakSubstring start input of
+  (before, rest)
+    | B.null rest -> ([], B.takeEnd (min 2 (B.length before)) before) -- a split introducer
+    | otherwise -> case command rest of
+        Nothing -> ([], rest)
+        Just (keys, payload, after)
+          | lookup "a" keys /= Just "T" -> parseFrames after
+          | lookup "t" keys == Just "s" -> emit keys True payload after
+          | otherwise -> chunks keys [payload] (lookup "m" keys) after rest
+  where
+    start = "\ESC_G"
+    command s = do
+      let (body, end) = B.breakSubstring "\ESC\\" (B.drop (B.length start) s)
+      guard (not (B.null end))
+      let (header, payload) = B.break (== ';') body
+          keys = [(k, B.drop 1 v) | pair <- B.split ',' header, let (k, v) = B.break (== '=') pair]
+      pure (keys, B.drop 1 payload, B.drop 2 end)
+    emit keys shared payload after =
+      let (more, tail') = parseFrames after
+          frame = Frame <$> number "s" keys <*> number "v" keys <*> pure shared <*> pure payload
+       in (maybe more (: more) frame, tail')
+    number k keys = fst <$> (lookup k keys >>= B.readInt)
+    -- An inline frame continues in further commands until one says m=0.
+    chunks keys got (Just "1") s whole = case B.breakSubstring start s of
+      (_, next) -> case command next of
+        Nothing -> ([], whole)
+        Just (ks, payload, after) -> chunks keys (payload : got) (lookup "m" ks) after whole
+    chunks keys got _ after _ = emit keys False (B.concat (reverse got)) after
+
+apc :: B.ByteString -> B.ByteString -> B.ByteString
+apc header payload = "\ESC_G" <> header <> (if B.null payload then "" else ";" <> payload) <> "\ESC\\"
+
+-- | The protocol limits one command's payload to 4096 bytes.
+chunked :: B.ByteString -> B.ByteString -> B.ByteString
+chunked header payload = go True payload
+  where
+    go first s =
+      let (now, later) = B.splitAt 4096 s
+          more = if B.null later then "m=0" else "m=1"
+          keys = if first then header <> "," <> more else more <> ",q=2"
+       in apc keys now <> if B.null later then "" else go False later
+
+n :: Int -> B.ByteString
+n = B.pack . show
+
+-- * Still images (posters)
+
+{- | Upload RGB pixels as image @i@, to be shown by 'placeholderRows' of the same
+size. The terminal scales to fit the cells, keeping the aspect ratio.
+-}
+sendImage :: Screen -> Int -> (Int, Int) -> (Int, Int) -> BS.ByteString -> IO ()
+sendImage screen i (cols, rows) (w, h) rgb = withMVar (lock screen) $ \_ ->
+  writeAll $
+    chunked
+      ("a=T,U=1,f=24,i=" <> n i <> ",s=" <> n w <> ",v=" <> n h <> ",c=" <> n cols <> ",r=" <> n rows <> ",q=2")
+      (B64.encode rgb)
+
+dropImages :: Screen -> [Int] -> IO ()
+dropImages screen ids = unless (null ids) $ withMVar (lock screen) $ \_ ->
+  writeAll (mconcat [apc ("a=d,d=I,i=" <> n i <> ",q=2") "" | i <- ids])
+
+{- | Text that the terminal replaces with image cells. Each row's first cell
+names its row; the rest follow on. The text colour must be the image number.
+-}
+placeholderRows :: Int -> Int -> [T.Text]
+placeholderRows cols rows =
+  [ T.pack ('\x10EEEE' : mark : '\x305' : replicate (cols - 1) '\x10EEEE') | mark <- take rows marks ]
+  where
+    -- Row numbers, as the combining marks the protocol assigns to them.
+    marks =
+      "\x305\x30D\x30E\x310\x312\x33D\x33E\x33F\x346\x34A\x34B\x34C\x350\x351\x352\x357\x35B\x363\x364\x365\x366\x367\x368\x369\x36A\x36B\x36C\x36D\x36E\x36F\x483\x484\x485\x486\x487\x592\x593\x594\x595\x597"
+
+-- | Leave nothing behind: every image, and the video's shared memory.
+release :: Screen -> IO ()
+release screen = do
+  setVideo screen Nothing
+  endVideo screen
+  withMVar (lock screen) $ \_ -> writeAll (apc "a=d,d=A,q=2" "")
