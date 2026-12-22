@@ -4,6 +4,7 @@ module GraphicsSpec (spec) where
 
 import Control.Exception (bracket, finally)
 import Control.Monad (forM_)
+import Data.List (sort)
 import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as B
 import System.Directory
@@ -83,6 +84,22 @@ spec = do
     sent <- B.readFile out
     removeFile out
     sent `shouldSatisfy` B.isInfixOf "c=36,r=10"
+
+  it "sweeps away what a killed Lazyfin left, and nothing else" $ do
+    pid <- show <$> getProcessID
+    let dir = "/tmp/lazyfin-sweep-spec-" <> pid
+        gone = "999999999" -- above the kernel's highest process id
+        stale = ["lazyfin-" <> gone <> "-0", "lazyfin-" <> gone <> "-41", "lazyfin-probe-" <> gone]
+        others =
+          [ "lazyfin-" <> pid <> "-0", "lazyfin-probe-" <> pid -- still running
+          , "lazyfin-" <> gone <> "-0.bak", "lazyfin-" <> gone, "lazyfin--1", "lazyfin-spec-" <> gone <> "-0"
+          , "mpv-kitty-0x5632831b2270", "other-" <> gone <> "-0"
+          ]
+    createDirectory dir
+    flip finally (removePathForcibly dir) $ do
+      forM_ (stale <> others) $ \name -> writeFile (dir <> "/" <> name) ""
+      sweep dir
+      sort <$> listDirectory dir `shouldReturn` sort others
 
   it "deletes the posters it still holds when it leaves" $ do
     screen <- newScreen (Info 8 16 True True)

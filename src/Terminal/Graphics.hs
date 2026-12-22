@@ -23,6 +23,7 @@ module Terminal.Graphics
   , dropImages
   , placeholderRows
   , release
+  , sweep
     -- * Pure parts, for tests
   , parseFrames
   , fit
@@ -35,15 +36,17 @@ import Control.Monad
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as B
+import Data.Char (isDigit)
 import Data.IORef
 import qualified Data.IntSet as IntSet
+import Data.List (stripPrefix)
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Graphics.Vty as V
 import Graphics.Vty.Platform.Unix.Input (buildInput)
 import Graphics.Vty.Platform.Unix.Output (buildOutput)
 import Graphics.Vty.Platform.Unix.Settings (defaultSettings)
-import System.Directory (removeFile)
+import System.Directory (doesDirectoryExist, listDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.IO (hFlush, stdout)
 import System.Posix.IO (fdReadBuf, fdWriteBuf, stdInput, stdOutput)
@@ -101,6 +104,7 @@ setSize screen = writeIORef (cells screen)
 -- | Ask the terminal. Call before Vty owns it; Nothing means no Kitty graphics.
 detect :: IO (Maybe Info)
 detect = do
+  sweep "/dev/shm"
   tty <- queryTerminal stdInput
   if not tty then pure Nothing else do
     pid <- getProcessID
@@ -395,6 +399,23 @@ placeholderRows cols rows =
     -- Row numbers, as the combining marks the protocol assigns to them.
     marks =
       "\x305\x30D\x30E\x310\x312\x33D\x33E\x33F\x346\x34A\x34B\x34C\x350\x351\x352\x357\x35B\x363\x364\x365\x366\x367\x368\x369\x36A\x36B\x36C\x36D\x36E\x36F\x483\x484\x485\x486\x487\x592\x593\x594\x595\x597"
+
+{- | Remove the shared objects of Lazyfins that were killed before they could:
+those named as ours are, for a process that no longer exists. mpv's own object
+is left alone, as its name does not say whose it is.
+-}
+sweep :: FilePath -> IO ()
+sweep dir = do
+  names <- listDirectory dir `catch` \(_ :: IOException) -> pure []
+  forM_ names $ \name -> forM_ (maker name) $ \pid -> do
+    running <- doesDirectoryExist ("/proc/" <> pid)
+    unless running $ remove (dir <> "/" <> name)
+  where
+    maker name = stripPrefix "lazyfin-" name >>= \rest -> case stripPrefix "probe-" rest of
+      Just pid | number pid -> Just pid
+      _ | (pid, '-' : k) <- break (== '-') rest, number pid, number k -> Just pid
+      _ -> Nothing
+    number s = not (null s) && all isDigit s
 
 -- | Leave nothing behind: every image, and the video's shared memory.
 release :: Screen -> IO ()
