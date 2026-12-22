@@ -62,6 +62,7 @@ acceptance criteria met; no known critical regression.
 | D4 | A dead frame pump freezes playback; two IPC writes can merge; cleanup skipped on exceptions | `audio` |
 | D5 | Cinema keys can control another device; cinema state survives sign-out and music; stop ignored while starting; notices hidden with controls | `owner` |
 | D6 | Terminal behind by more than 8 frames can blank; tall windows render oversized frames; slow links can stall the UI | logged |
+| D7 | Two mpvs using shared memory share one object name, so frames can mix or a player crash (inferred from the shared name, not reproduced) | logged |
 
 **Blocked**
 - Verification in kitty: not installed, and we don't install software unasked.
@@ -114,7 +115,7 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| S3 S4 S6 S7 S8 T2 D6 | | D1 S1 S2 S5 | | | T1 S9 D2 D3 D4 D5 |
+| S3 S4 S6 S7 S8 T2 D6 D7 | | D1 S1 S2 S5 | | | T1 S9 D2 D3 D4 D5 |
 
 D6 also covers: a stuck mpv is sent SIGTERM but never SIGKILL.
 
