@@ -184,17 +184,53 @@ Priority (Product Owner): S3 with D10, D8, S7, D6, D7.
 Actions: timing runs get a quiet slot, arranged by the Scrum Master, and record the load; test tools use fixed,
 checked resources only.
 
+## Sprint 1-4 reviews
+
+The sprints overlapped, so they are reviewed together.
+
+| Sprint | Goal | Shown working | Met |
+|---|---|---|---|
+| 1 | Video playback holds up | resize re-renders at the new size; leak fixed; killed Lazyfin's leftovers swept | yes |
+| 2 | Audio is proven | sync under 80 ms (median) incl. speed change; audio track switch | yes |
+| 3 | Controls and Jellyfin are dependable | next/previous and queue from the video; position sent on SIGTERM/SIGHUP; failed video returns to the page | yes (S5, S6 by tests, not by hand) |
+| 4 | Advanced playback | chapter keys and list; demo resumes with a picture and seeks | yes |
+
+All on a virtual display with software rendering and a fake server.
+
+## Sprint 5: release
+
+On the final code: `scripts/ci.sh` 116 tests, no failures; `test/e2e/e2e.sh check 120` 30 fps, 0 of 17 blank samples,
+Lazyfin 60 MB, mpv 482 MB, Ghostty 492 MB, no shared memory left behind.
+
+## Release retrospective
+
+**Value delivered:** video plays inside Lazyfin with working controls, tracks, chapters, queue and resume, and the
+faults found on the way are fixed, one of them a way for the access token to be exposed through a user's mpv settings.
+
+**Not proven:** the stakeholder's real server, GPU and speakers; kitty; SSH. Until the stakeholder watches something on
+their own set-up, the value is demonstrated only in the rig.
+
+**What went badly:** test tooling disturbed the stakeholder's desktop (the `:0` display socket); agents' test runs
+collided twice; a memory leak passed the 20-minute threshold and was caught only by reading the trend; an earlier machine
+reboot is still unexplained.
+
+**Keep:** tests seen failing first; review by another agent; real-terminal checks for what unit tests cannot see.
+**Change next time:** book the rig before using it; scope each run's processes to that run.
+
 ## Metrics
 
-| Measure | Sprint 0 |
+| Sprint | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Points committed / completed | 6 / 6 | 10 / 10 | 11 / 11 | 8 / 8 | 5 / 5 |
+| Points left of 40 | 34 | 24 | 13 | 5 | 0 |
+
+Sprints overlapped, so per-sprint figures show what was finished, not a rate.
+
+| Measure | Value |
 |---|---|
-| Points committed / completed (velocity) | 6 / 6 |
-| Burndown / burnup of the 40 planned points | 34 left / 6 done |
-| Cycle time, start of work to commit | S9 about 4 min, T1 about 7 min, defects about 6–13 min (commit timestamps) |
-| Stories marked blocked | 0 |
-| Impediments | `/home` filled up (47 MB free); builds moved to `/tmp` |
-| Defects found by review and fixed | 4 (D2–D5), all in code written before Scrum |
-| Defects escaping a Done item | 0 so far |
-| Changes rejected in review | 2 (D2's first fix, T1's first version) |
-| Integration failures after commit | 0 |
-| Technical debt logged | D6 |
+| Cycle time | Sprint 0: 4-13 min. Later: start times were not recorded |
+| Blocked | 2 verifications (kitty, real server); timing runs waited for a quiet machine |
+| Defects | D1-D10: 8 fixed, D7 open (not reproduced), D9 accepted |
+| Defects escaping a Done item | 1 (T1's rig did not check its port) |
+| Integration failures after commit | 0 known |
+| Technical debt | a redraw can wait one frame on a slow link; chapter list ignores the file's own chapters |
