@@ -115,7 +115,7 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| S3 S4 S6 S7 S8 T2 D6 D7 | | D1 S1 S2 S5 | | | T1 S9 D2 D3 D4 D5 |
+| S3 S7 D6 D7 | | S2 S8 T2 | D1 | | T1 S9 S1 S4 S5 S6 D2 D3 D4 D5 |
 
 D6 also covers: a stuck mpv is sent SIGTERM but never SIGKILL.
 
@@ -150,6 +150,10 @@ committed code plus its own files; see each new check fail before trusting it.
 at start -11 ms (-29..+5), after pause -6 ms (-32..+21), after a 30 s seek -8 ms (-59..+12). With 300 ms of delay added
 on purpose it fails (+273..+310). Virtual display, software GL and a silent sink: this shows the pipeline is in step,
 not the latency of a real monitor or sound card. Speed change was not measured.
+
+**D1, memory** (2026-12-22): a 20-minute soak passed the threshold, but Lazyfin grew about 8 MB a minute. A heap
+profile showed list cells piling up: an unevaluated field kept every frame's shared-memory name. After the fix a
+5-minute profile is flat (about 1.9 MB live). The earlier near-full memory and reboot are **not explained**.
 
 ## Metrics
 
