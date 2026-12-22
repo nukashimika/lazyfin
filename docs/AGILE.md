@@ -144,6 +144,13 @@ Not demonstrated: anything against a real Jellyfin server, on real graphics hard
 **Actions for Sprint 1** (also in `CLAUDE.md`): build under `/tmp`; check `df /home` before building; judge a change on
 committed code plus its own files; see each new check fail before trusting it.
 
+## Measurements
+
+**S2, audio/picture offset** (2026-12-22, `test/e2e/av.py lazyfin`; positive means sound is late; limit 80 ms):
+at start -11 ms (-29..+5), after pause -6 ms (-32..+21), after a 30 s seek -8 ms (-59..+12). With 300 ms of delay added
+on purpose it fails (+273..+310). Virtual display, software GL and a silent sink: this shows the pipeline is in step,
+not the latency of a real monitor or sound card. Speed change was not measured.
+
 ## Metrics
 
 | Measure | Sprint 0 |

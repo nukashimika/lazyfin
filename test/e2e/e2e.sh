@@ -35,7 +35,7 @@ open(sys.argv[1],"w").write("".join(f"{i+1}\n00:{i*4//60:02}:{i*4%60:02},000 -->
 }
 
 up() {
-  [ -e /tmp/.X99-lock ] && { echo "display :99 is in use; is another run active?" >&2; exit 1; }
+  { [ -e /tmp/.X99-lock ] || [ -e /tmp/.X11-unix/X99 ] || grep -q "X11-unix/X99$" /proc/net/unix; } && { echo "display :99 is in use; is another run active?" >&2; exit 1; }
   mkdir -p -m 700 $d && [ -O $d ] || { echo "$d belongs to someone else" >&2; exit 1; }
   # Only now, so that a refused run never stops another one's processes.
   if [ "${checking:-}" ]; then trap stop EXIT; trap 'exit 130' INT TERM; fi
@@ -43,8 +43,8 @@ up() {
   media
   printf 'font-size = 11\nwindow-decoration = none\nconfirm-close-surface = false\n' >$d/cfg/ghostty/config
   local bin
-  bin=$(cd "$P" && export CABAL_DIR="$P/.cabal-home" && cabal build -v0 --builddir="$build" exe:lazyfin &&
-    cabal list-bin -v0 --builddir="$build" exe:lazyfin | tail -1) || exit 1
+  bin=${BIN:-$(cd "$P" && export CABAL_DIR="$P/.cabal-home" && cabal build -v0 --builddir="$build" exe:lazyfin &&
+    cabal list-bin -v0 --builddir="$build" exe:lazyfin | tail -1)} || exit 1
   printf '#!/bin/sh\nexport XDG_CONFIG_HOME=%s LAZYFIN_MPV_ARGS="--loop-file=inf ${MPV_ARGS:---ao=null}"\n%s 2>%s/app.err; echo $? >%s/exit.code; sleep 3600\n' $d/cfg "$bin" $d $d >$d/run.sh
   chmod +x $d/run.sh
   export LAZYFIN_E2E=1

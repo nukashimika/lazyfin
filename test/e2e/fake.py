@@ -34,7 +34,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def video(self):
-        path = os.path.join(srv, 'video.mkv')
+        path = os.environ.get('E2E_VIDEO') or os.path.join(srv, 'video.mkv')
         size = os.path.getsize(path)
         m = re.match(r'bytes=(\d+)-(\d*)', self.headers.get('Range') or '')
         a = int(m[1]) if m else 0
