@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")/.."
 export CABAL_DIR="$PWD/.cabal-home"
-cabal build --builddir=dist-newstyle/ci --enable-tests --ghc-options=-Werror all
-cabal test --builddir=dist-newstyle/ci --ghc-options=-Werror
+cabal build --builddir="${BUILDDIR:-dist-newstyle/ci}" --enable-tests --ghc-options=-Werror all
+cabal test --builddir="${BUILDDIR:-dist-newstyle/ci}" --ghc-options=-Werror
