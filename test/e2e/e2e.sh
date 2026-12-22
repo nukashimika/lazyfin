@@ -12,6 +12,7 @@ export DISPLAY=:99
 mine() { local p; for p in /proc/[0-9]*; do grep -qz '^LAZYFIN_E2E=1$' "$p/environ" 2>/dev/null && echo "${p#/proc/}"; done; }
 stop() { local p sig; for sig in TERM KILL; do for p in $(mine); do [ "$p" != $$ ] && [ "$p" != $PPID ] && kill -$sig "$p" 2>/dev/null; done; sleep 1; done; }
 avail() { awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; }
+listening() { grep -q ':46B0 [0-9A-F:]* 0A ' /proc/net/tcp; } # 0x46B0 = 18096
 window() { xdotool search --class ghostty | tail -1; }
 key() { local k; for k in "$@"; do xdotool key --window "$(window)" "$k"; sleep 0.5; done; }
 memory() { local p; for p in $(mine); do awk '/^Name/{n=$2} /^VmRSS/{if($2>30000)printf "%s=%d ",n,$2/1024}' "/proc/$p/status" 2>/dev/null; done; }
@@ -36,6 +37,8 @@ open(sys.argv[1],"w").write("".join(f"{i+1}\n00:{i*4//60:02}:{i*4%60:02},000 -->
 
 up() {
   { [ -e /tmp/.X99-lock ] || [ -e /tmp/.X11-unix/X99 ] || grep -q "X11-unix/X99$" /proc/net/unix; } && { echo "display :99 is in use; is another run active?" >&2; exit 1; }
+  # A second fake server could not listen, and the run would talk to the first one.
+  listening && { echo "port 18096 is in use; is another run active?" >&2; exit 1; }
   mkdir -p -m 700 $d && [ -O $d ] || { echo "$d belongs to someone else" >&2; exit 1; }
   # Only now, so that a refused run never stops another one's processes.
   if [ "${checking:-}" ]; then trap stop EXIT; trap 'exit 130' INT TERM; fi
