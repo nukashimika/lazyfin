@@ -15,6 +15,7 @@ import Data.Text qualified as T
 import Playback.Mock
 import Playback.Mpv
 import Playback.Protocol
+import Terminal.Graphics (Frame (..))
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
 import System.Directory
@@ -257,6 +258,35 @@ spec = do
         Ended r -> putMVar done r
       timeout 10000000 (takeMVar done) >>= (`shouldSatisfy` \case Just (Failed _) -> True; _ -> False)
       readIORef removed `shouldReturn` True
+
+    it "renders at the new size after a resize, keeping position and pause" $ needsFfmpeg $ withMedia $ \dir -> do
+      size <- newIORef (320 :: Int, 240 :: Int, 40 :: Int)
+      drawn <- newIORef []
+      let args (w, h, cols) =
+            ["--vo=kitty", "--vo-kitty-use-shm=no", "--vo-kitty-width=" <> show w, "--vo-kitty-height=" <> show h, "--vo-kitty-cols=" <> show cols, "--vo-kitty-rows=12"]
+          sink = VideoOut (args <$> readIORef size) (\f -> modifyIORef' drawn ((fWidth f, fHeight f) :)) (pure ())
+          frameAt wanted = timeout 5000000 (poll wanted) `shouldReturn` Just ()
+          poll wanted = readIORef drawn >>= \fs -> unless (take 1 fs == [wanted]) (threadDelay 20000 >> poll wanted)
+      driving (startMpvWith headless {videoOut = Just sink}) request {playUrl = T.pack (dir </> "a.mkv")} $ \p await -> do
+        _ <- await ((>= 3) . statusPosition)
+        playerCommand p (SetPaused True)
+        earlier <- statusPosition <$> await statusPaused
+        writeIORef size (640, 480, 80)
+        frameAt (640, 480)
+        -- More columns at the same pixel size is nothing to redraw for.
+        threadDelay 500000
+        writeIORef drawn []
+        writeIORef size (640, 480, 100)
+        threadDelay 1000000
+        readIORef drawn `shouldReturn` []
+        later <- await (const True)
+        statusPaused later `shouldBe` True
+        abs (statusPosition later - earlier) `shouldSatisfy` (<= 1)
+        writeIORef size (160, 120, 20)
+        frameAt (160, 120)
+        playerCommand p (SetPaused False)
+        resumed <- await (not . statusPaused)
+        abs (statusPosition resumed - earlier) `shouldSatisfy` (<= 1)
 
     it "never merges two commands on the wire" $ do
       tmp <- getTemporaryDirectory

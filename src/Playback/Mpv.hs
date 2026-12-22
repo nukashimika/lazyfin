@@ -18,7 +18,8 @@ import Data.ByteString.Char8 qualified as B
 import Data.ByteString.Lazy.Char8 qualified as BL
 import Data.Foldable (for_)
 import Data.IORef
-import Data.Maybe (fromMaybe)
+import Data.List (stripPrefix)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8Lenient, encodeUtf8)
 import Network.Socket
@@ -80,7 +81,7 @@ session cfg req emit queue =
                 (Just v, Just pipe) -> withAsync (pump v pipe "") . const
                 _ -> id
           (final, code) <- frames $ do
-            final <- talk h `finally` hClose h
+            final <- talk (maybe [] pixelSize drawn) h `finally` hClose h
             (final,) <$> timeout 3000000 (waitForProcess ph)
           -- withCreateProcess terminates a process that is still running.
           pure (endReason (exitNumber <$> code) final)
@@ -122,7 +123,7 @@ session cfg req emit queue =
       ExitSuccess -> 0
       ExitFailure n -> n
 
-    talk h = do
+    talk drawnAt h = do
       -- Two threads send: each command must reach the handle in one write.
       let send v = B.hPutStr h (BL.toStrict (encode v) <> "\n") >> hFlush h
           -- A write after mpv has gone is not an error; the read loop notices.
@@ -136,9 +137,29 @@ session cfg req emit queue =
             case c of
               SetVolume _ -> trySend unmute
               _ -> pure ()
+      let resizing = maybe id (\v k -> withAsync (follow v trySend drawnAt drawnAt) (const k)) video
       withAsync (forever (readChan queue >>= perform)) $ \_ ->
-        readLoop h trySend latest (initialState req)
+        resizing $ readLoop h trySend latest (initialState req)
     unmute = object ["command" .= [String "set_property", String "mute", Bool False]]
+
+    -- mpv reads its size only when the video output starts, so a new size restarts
+    -- that: position and pause are untouched. A size must hold for one tick first,
+    -- or dragging a window edge would restart it all the way.
+    follow v send applied previous = do
+      threadDelay 250000
+      wanted <- pixelSize <$> videoArgs v
+      if wanted /= applied && wanted == previous
+        then do
+          mapM_ (\(name, value) -> send (set ("options/" <> name) value)) wanted
+          mapM_ (send . set "vo") ["null", "kitty"]
+          follow v send wanted wanted
+        else follow v send applied wanted
+    set name value = object ["command" .= ["set_property", name, value :: String]]
+    pixelSize argv =
+      [ (name, value)
+      | (name, '=' : value) <- map (break (== '=')) (mapMaybe (stripPrefix "--") argv),
+        name `elem` ["vo-kitty-width", "vo-kitty-height"]
+      ]
 
     readLoop h send latest s =
       try (B.hGetLine h) >>= \case

@@ -72,8 +72,7 @@ data Frame = Frame {fWidth, fHeight :: Int, fShared :: Bool, fData :: B.ByteStri
 
 data Video = Video
   { region :: Maybe Rect
-  , newest :: Maybe Frame
-  , shown :: Maybe Int -- ^ the image holding the frame on screen
+  , shown :: Maybe (Int, (Int, Int)) -- ^ the image on screen and its pixel size
   , copies :: Int -- ^ shared objects made so far
   , shmName :: Maybe FilePath
   }
@@ -87,7 +86,7 @@ data Screen = Screen
   }
 
 noVideo :: Video
-noVideo = Video Nothing Nothing Nothing 0 Nothing
+noVideo = Video Nothing Nothing 0 Nothing
 
 newScreen :: Info -> IO Screen
 newScreen info = Screen info <$> newMVar () <*> newIORef noVideo <*> newIORef (80, 24) <*> newIORef IntSet.empty
@@ -188,18 +187,18 @@ fit info (Rect x y cols rows) (w, h) = Rect (x + (cols - c) `div` 2) (y + (rows 
     r = cells h (cellHeight info) rows
 
 -- | Run a graphics command with the cursor at the frame's place, then put it back.
-positioned :: Info -> Rect -> Frame -> (B.ByteString -> B.ByteString) -> B.ByteString
-positioned info area f command =
+positioned :: Info -> Rect -> (Int, Int) -> (B.ByteString -> B.ByteString) -> B.ByteString
+positioned info area size command =
   "\ESC7\ESC[" <> n (y + 1) <> ";" <> n (x + 1) <> "H"
     <> command ("c=" <> n c <> ",r=" <> n r <> ",C=1,z=-1")
     <> "\ESC8"
   where
-    Rect x y c r = fit info area (fWidth f, fHeight f)
+    Rect x y c r = fit info area size
 
 -- | Re-display the pixels already sent; cheap, and needed after a redraw.
 place :: Info -> Video -> B.ByteString
-place info v = case (region v, shown v, newest v) of
-  (Just area, Just i, Just f) -> positioned info area f $ \geometry -> apc ("a=p,i=" <> n i <> ",p=1,q=2," <> geometry) ""
+place info v = case (region v, shown v) of
+  (Just area, Just (i, size)) -> positioned info area size $ \geometry -> apc ("a=p,i=" <> n i <> ",p=1,q=2," <> geometry) ""
   _ -> ""
 
 -- | Where the video goes; Nothing hides it (the pixels are kept).
@@ -210,7 +209,7 @@ setVideo screen area = withMVar (lock screen) $ \_ -> do
     let v' = v{region = area}
     writeIORef (video screen) v'
     writeAll $ case area of
-      Nothing | Just i <- shown v -> apc ("a=d,d=i,i=" <> n i <> ",q=2") ""
+      Nothing | Just (i, _) <- shown v -> apc ("a=d,d=i,i=" <> n i <> ",q=2") ""
       _ -> place (screenInfo screen) v'
 
 {- | Each frame goes into whichever of two images is not on screen, and the old
@@ -228,7 +227,7 @@ showFrame screen f = withMVar (lock screen) $ \_ -> do
       v' = v{shmName = mpvObject <|> shmName v}
   case region v of
     -- Not on screen: dropped.
-    Nothing -> writeIORef (video screen) v'{newest = Just f}
+    Nothing -> writeIORef (video screen) v'
     Just area -> do
       pixels <- case mpvObject of
         Nothing -> pure (if fShared f then Nothing else Just (fData f))
@@ -249,16 +248,17 @@ showFrame screen f = withMVar (lock screen) $ \_ -> do
       case pixels of
         Nothing -> writeIORef (video screen) v'
         Just payload -> do
-          let next = if shown v == Just 1 then 2 else 1
+          let next = if fmap fst (shown v) == Just 1 then 2 else 1
+              size = (fWidth f, fHeight f)
               header geometry =
                 "a=T,f=24,s=" <> n (fWidth f) <> ",v=" <> n (fHeight f) <> ",i=" <> n next <> ",p=1,q=2," <> geometry
                   <> (if fShared f then ",t=s" else "")
               send geometry
                 | fShared f = apc (header geometry) payload
                 | otherwise = chunked (header geometry) payload
-              old = maybe "" (\i -> apc ("a=d,d=i,i=" <> n i <> ",q=2") "") (shown v)
-          writeAll (positioned (screenInfo screen) area f send <> old)
-          writeIORef (video screen) v'{newest = Just f, shown = Just next, copies = copies v + 1}
+              old = maybe "" (\(i, _) -> apc ("a=d,d=i,i=" <> n i <> ",q=2") "") (shown v)
+          writeAll (positioned (screenInfo screen) area size send <> old)
+          writeIORef (video screen) v'{shown = Just (next, size), copies = copies v + 1}
   where
     decodeName = either (const Nothing) (Just . ("/dev/shm" <>) . B.unpack) . B64.decode
 

@@ -48,6 +48,22 @@ spec = do
     createDirectory copy -- stands in for a full /dev/shm
     writingTo "/dev/null" (showFrame screen frame) `finally` removeDirectory copy
 
+  it "keeps the shape of the picture on screen when a hidden frame has another" $ do
+    screen <- newScreen (Info 8 16 True True)
+    let out = "/tmp/lazyfin-graphics-spec"
+        area = Just (Rect 0 0 40 10)
+    writeFile out ""
+    writingTo out $ do
+      setVideo screen area
+      showFrame screen (Frame 320 180 False "AAAA")
+      setVideo screen Nothing
+      showFrame screen (Frame 100 100 False "AAAA")
+    writeFile out ""
+    writingTo out (setVideo screen area)
+    sent <- B.readFile out
+    removeFile out
+    sent `shouldSatisfy` B.isInfixOf "c=36,r=10"
+
   it "deletes the posters it still holds when it leaves" $ do
     screen <- newScreen (Info 8 16 True True)
     let out = "/tmp/lazyfin-graphics-spec"
