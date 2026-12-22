@@ -519,3 +519,11 @@ fullName i = case (itemKind i, itemSeriesName i, itemArtist i) of
   (Episode, Just s, _) -> s <> " · " <> itemName i
   (Song, _, Just a) -> a <> " · " <> itemName i
   _ -> itemName i
+
+-- | Put the cursor on the queue entry that is playing.
+toCurrentEntry :: View -> View
+toCurrentEntry v = v{vCursor = fromMaybe (vCursor v) (Seq.findIndexL playingNow (vRows v))}
+  where
+    playingNow = \case
+      QueueRow _ _ now -> now
+      _ -> False

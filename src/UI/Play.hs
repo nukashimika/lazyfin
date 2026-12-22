@@ -48,8 +48,10 @@ startCurrent env opts fromStart =
           post env . Msg . withPlaying i $ \p ->
             Just p{pMethod = Just (playMethod delivery), pChapters = playChapters delivery}
           startPlayer env delivery emit
+    -- The last one is enough: it waited for those before it.
+    previous <- liftIO (take 1 <$> readIORef (starts env))
     starting <- liftIO . async $ do
-      r <- safely (playItem (backend env) noting wanted opts (post env . Msg . played env i))
+      r <- inTurn previous (safely (playItem (backend env) noting wanted opts (post env . Msg . played env i)))
       post env (Msg (started env i r))
       pure r
     liftIO (modifyIORef (starts env) (starting :))
@@ -242,6 +244,11 @@ stopAll limit starts = void . timeout limit $ mapConcurrently_ stop starts
       waitCatch starting >>= \case
         Right (Right running) -> playerCommand running Quit >> playerWait running
         _ -> pure ()
+
+-- | Run @next@ once the earlier players have quit: one that is still closing
+-- would take the new picture down with it.
+inTurn :: [Async (Either ApiError Player)] -> IO a -> IO a
+inTurn earlier next = stopAll 8_000_000 earlier >> next
 
 -- * Remote control
 

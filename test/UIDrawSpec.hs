@@ -11,6 +11,7 @@ import Graphics.Vty.PictureToSpans (displayOpsForPic)
 import Graphics.Vty.Span (SpanOp (..))
 import Test.Hspec
 
+import qualified Core.Queue as Q
 import Core.Types
 import UI.Content (panelOverflow)
 import UI.Draw
@@ -112,6 +113,14 @@ spec = do
     let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions
     render (80, 20) st{playing = Just film, cinema = True, bare = True, notice = Just (Problem "End of queue")}
       `shouldContain` "! End of queue"
+
+  it "offers skipping and the queue under the video only when there is a queue" $ do
+    let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions
+        watching = st{playing = Just film, cinema = True}
+        both = watching{queue = Q.fromList [partial, watched] 0}
+    mapM_ (render (80, 20) both `shouldContain`) ["Skip", "Queue", "esc Back"]
+    render (80, 20) watching `shouldNotContain` "Queue"
+    render (80, 20) watching `shouldContain` "f Hide"
 
   it "offers both ways to sign in" $ do
     let screen' = render (60, 20) initialState{screen = SignIn (newForm "http://host" "me" Nothing)}

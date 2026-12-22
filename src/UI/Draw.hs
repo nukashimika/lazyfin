@@ -9,6 +9,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 
+import qualified Core.Queue as Q
 import Core.Types
 import UI.Content
 import UI.Keys
@@ -166,7 +167,12 @@ cinemaView st p = vBox (fill ' ' : under)
     below = case notice st of
       Just (Problem t) -> withAttr bad (txt (fit lk (w - 2) (tidy lk ("! " <> t))))
       Just (Info t) -> txt (fit lk (w - 2) (tidy lk t))
-      Nothing -> keyHints lk (w - 2) [("space", "Pause"), ("\8592 \8594", "Seek"), ("\8593 \8595", "Volume"), ("a", "Audio"), ("c", "Subtitles"), ("f", "Hide"), ("esc", "Back")]
+      Nothing -> keyHints lk (w - 2) videoKeys
+    -- Dropped from the right when narrow, so the conventional volume arrows go last.
+    videoKeys =
+      [("space", "Pause"), ("\8592 \8594", "Seek")]
+        <> (if maybe False ((> 1) . length . Q.items) (queue st) then [("n p", "Skip"), ("Q", "Queue")] else [])
+        <> [("a", "Audio"), ("c", "Subtitles"), ("esc", "Back"), ("f", "Hide"), ("\8593 \8595", "Volume")]
 
 -- | What the taken device is doing.
 deviceBar :: St -> RemoteSession -> Widget Name

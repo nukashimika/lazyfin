@@ -62,6 +62,10 @@ Playback keys work everywhere while something plays and are inert otherwise. Wit
 
 In the video view `f` hides the controls; a notice still takes one row. Music starting closes the view. `s` also stops a player that is still starting.
 
+In the video view `n` and `p` (or `N`) change episode and stay there; `Q` opens the queue with the cursor on the playing entry, `v` returns to the video. Skip and queue appear among the video keys only when there is a queue.
+
+A new player starts once the previous one has quit.
+
 Video that fails to play returns from Now playing to the page it was chosen from, cursor where it was, with the reason as an error notice.
 
 ## 3. Shell

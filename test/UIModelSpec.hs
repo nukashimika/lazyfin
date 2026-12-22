@@ -1,6 +1,7 @@
 module UIModelSpec (spec) where
 
 import Control.Concurrent
+import Control.Monad (void)
 import Control.Concurrent.Async (async, cancel)
 import Data.IORef
 import Data.List (nub)
@@ -15,7 +16,7 @@ import UI.Keys
 import UI.Layout (videoRect)
 import UI.State
 import UI.Model
-import UI.Play (stopAll)
+import UI.Play (inTurn, stopAll)
 import UIFixtures
 import qualified Data.Text as T
 
@@ -116,6 +117,24 @@ spec = do
     it "stays put when browsing elsewhere or when music fails" $ do
       afterFailure Movie onNow{dest = DHome} `shouldBe` Nothing
       afterFailure Song onNow `shouldBe` Nothing
+
+  describe "binge watching" $ do
+    it "moves through the queue and opens it from the video" $ do
+      map (\c -> cinemaAction (V.KChar c) []) "npNQ" `shouldBe` map Just [Next, Previous, Previous, ShowQueue]
+      cinemaAction V.KLeft [] `shouldBe` Just SeekBack
+      cinemaAction (V.KChar 'd') [] `shouldBe` Nothing
+    it "opens the queue on what is playing" $ do
+      let v = setRows (nowRows True [movie "a", movie "b", movie "c"] 1) 0 (newView 1 PQueue "" Nothing)
+      selectedRow (toCurrentEntry v) `shouldBe` Just (QueueRow 1 (movie "b") True)
+    it "starts the next player only after the last has finished" $ do
+      done <- newEmptyMVar
+      order <- newIORef []
+      let note x = modifyIORef order (<> [x])
+          quit _ = void (forkIO (threadDelay 50_000 >> note "old ended" >> putMVar done ()))
+      old <- async (pure (Right (Player quit (readMVar done))))
+      inTurn [old] (note "new started")
+      void (timeout 1_000_000 (readMVar done))
+      readIORef order `shouldReturn` ["old ended", "new started" :: String]
 
   describe "leaving" $ do
     it "quits a player that is still starting and waits for it" $ do

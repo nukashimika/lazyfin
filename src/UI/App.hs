@@ -128,23 +128,10 @@ cinemaKey env k mods = do
   case k of
     _ | k `elem` [V.KEsc, V.KBS, V.KChar 'q'] -> leaveCinema env
     V.KChar 'f' -> modify $ \st -> st{bare = not (bare st)}
-    V.KEnter -> act env Pause
-    V.KLeft -> act env SeekBack
-    V.KRight -> act env SeekForward
-    V.KChar 'h' -> act env SeekBack
-    V.KChar 'l' -> act env SeekForward
-    V.KUp -> act env VolumeUp
-    V.KDown -> act env VolumeDown
-    V.KChar 'k' -> act env VolumeUp
-    V.KChar 'j' -> act env VolumeDown
-    _ -> forM_ (lookupAction k mods) $ \a ->
-      if a == ShowQueue
-        then modify (\st -> st{cinema = False, bare = False}) >> act env a
-        else when (a `elem` cinemaActions) $ act env a
-  where
-    cinemaActions =
-      [ Pause, SeekBack, SeekForward, SeekBackFar, SeekForwardFar, Next, Previous, Stop, AudioMenu, SubtitleMenu
-      , SpeedMenu, Slower, Faster, ChapterBack, ChapterForward, ChapterMenu, VolumeDown, VolumeUp, Mute, Help ]
+    _ -> forM_ (cinemaAction k mods) $ \a -> do
+      when (a == ShowQueue) $ modify leftCinema
+      act env a
+      when (a == ShowQueue) $ modify (onTop toCurrentEntry)
 
 -- | Keys while typing a search: text goes to the field, the rest leaves it.
 searchKey :: Env -> BrickEvent Name Msg -> M ()

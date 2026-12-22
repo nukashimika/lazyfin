@@ -1,5 +1,5 @@
 -- | One table for both dispatch and help, so they cannot disagree.
-module UI.Keys (Action (..), lookupAction, helpGroups) where
+module UI.Keys (Action (..), lookupAction, cinemaAction, helpGroups) where
 
 import Data.Text (Text)
 import qualified Graphics.Vty as V
@@ -146,3 +146,24 @@ helpGroups caps =
         | a == Devices || a == PlayOn -> canControlOthers caps
       _ -> True
 
+
+-- | What a key does while the video is the content.
+cinemaAction :: V.Key -> [V.Modifier] -> Maybe Action
+cinemaAction k mods = case k of
+  V.KEnter -> Just Pause
+  V.KLeft -> Just SeekBack
+  V.KRight -> Just SeekForward
+  V.KChar 'h' -> Just SeekBack
+  V.KChar 'l' -> Just SeekForward
+  V.KUp -> Just VolumeUp
+  V.KDown -> Just VolumeDown
+  V.KChar 'k' -> Just VolumeUp
+  V.KChar 'j' -> Just VolumeDown
+  V.KChar 'p' -> Just Previous
+  _ -> case lookupAction k mods of
+    Just a | a `elem` allowed -> Just a
+    _ -> Nothing
+  where
+    allowed =
+      [ Pause, SeekBack, SeekForward, SeekBackFar, SeekForwardFar, Next, Previous, Stop, AudioMenu, SubtitleMenu
+      , SpeedMenu, Slower, Faster, ChapterBack, ChapterForward, ChapterMenu, VolumeDown, VolumeUp, Mute, Help, ShowQueue ]
