@@ -72,7 +72,8 @@ session cfg req emit queue =
       setFdOption (Fd fd) CloseOnExec False
       withFile "/dev/null" ReadWriteMode $ \null_ -> do
         drawn <- traverse videoArgs video
-        withCreateProcess (process (show fd) drawn null_) $ \_ out _ ph -> do
+        -- However playback ends, the picture must not stay behind.
+        flip finally (mapM_ videoEnd video) . withCreateProcess (process (show fd) drawn null_) $ \_ out _ ph -> do
           close theirs
           h <- socketToHandle ours ReadWriteMode
           let frames = case (video, out) of
@@ -82,7 +83,6 @@ session cfg req emit queue =
             final <- talk h `finally` hClose h
             (final,) <$> timeout 3000000 (waitForProcess ph)
           -- withCreateProcess terminates a process that is still running.
-          mapM_ videoEnd video
           pure (endReason (exitNumber <$> code) final)
   where
     video = if playAudioOnly req then Nothing else videoOut cfg
@@ -91,7 +91,8 @@ session cfg req emit queue =
       chunk <- B.hGetSome pipe 65536
       unless (B.null chunk) $ do
         let (frames, rest) = parseFrames (pending <> chunk)
-        mapM_ (videoFrame v) frames
+        -- A frame that cannot be shown is dropped: a pump that stops would stall mpv.
+        mapM_ (handle (\(_ :: IOException) -> pure ()) . videoFrame v) frames
         pump v pipe rest
     closeBoth (a, b) = close a >> close b
     process fd drawn null_ =
@@ -122,7 +123,8 @@ session cfg req emit queue =
       ExitFailure n -> n
 
     talk h = do
-      let send v = BL.hPutStrLn h (encode v) >> hFlush h
+      -- Two threads send: each command must reach the handle in one write.
+      let send v = B.hPutStr h (BL.toStrict (encode v) <> "\n") >> hFlush h
           -- A write after mpv has gone is not an error; the read loop notices.
           trySend v = send v `catch` \(_ :: IOException) -> pure ()
       mapM_ trySend (setupCommands req)

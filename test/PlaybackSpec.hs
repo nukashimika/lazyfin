@@ -10,7 +10,7 @@ import Data.ByteString.Char8 qualified as B
 import Data.ByteString.Lazy.Char8 qualified as BL
 import Data.IORef
 import Data.List (isInfixOf, isPrefixOf)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.Text qualified as T
 import Playback.Mock
 import Playback.Mpv
@@ -235,6 +235,59 @@ spec = do
           _ <- await (const True)
           threadDelay 500000 -- conditional profiles apply a moment later
           mapM (doesPathExist . (dir </>)) ["sock", "sock2", "ran", "asked"] `shouldReturn` replicate 4 False
+
+  describe "video and IPC faults" $ do
+    let video frame end = headless {videoOut = Just (VideoOut (pure kitty) frame end)}
+        kitty = ["--vo=kitty", "--vo-kitty-width=320", "--vo-kitty-height=240", "--vo-kitty-cols=40", "--vo-kitty-rows=12"]
+
+    it "keeps playing when a frame cannot be shown" $ needsFfmpeg $ withMedia $ \dir -> do
+      reached <- newEmptyMVar
+      p <- startMpvWith (video (\_ -> ioError (userError "no space")) (pure ())) request {playUrl = T.pack (dir </> "a.mkv")} $ \case
+        Status s | statusPosition s >= 3 -> void (tryPutMVar reached ())
+        _ -> pure ()
+      timeout 10000000 (takeMVar reached) `shouldReturn` Just ()
+      playerCommand p Quit
+      timeout 10000000 (playerWait p) `shouldReturn` Just ()
+
+    it "takes the picture down even when playback fails" $ needsFfmpeg $ withMedia $ \dir -> do
+      removed <- newIORef False
+      done <- newEmptyMVar
+      _ <- startMpvWith (video (\_ -> pure ()) (writeIORef removed True)) request {playUrl = T.pack (dir </> "a.mkv")} $ \case
+        Status _ -> ioError (userError "broken")
+        Ended r -> putMVar done r
+      timeout 10000000 (takeMVar done) >>= (`shouldSatisfy` \case Just (Failed _) -> True; _ -> False)
+      readIORef removed `shouldReturn` True
+
+    it "never merges two commands on the wire" $ do
+      tmp <- getTemporaryDirectory
+      bracket (mkdtemp (tmp </> "lazyfin-test-")) removeDirectoryRecursive $ \dir -> do
+        let fake = dir </> "mpv"
+            n = 5000 :: Int
+        -- Announces the file as loaded and records what arrives until it goes quiet.
+        writeFile fake . unlines $
+          [ "#!/usr/bin/env python3",
+            "import socket, sys",
+            "s = socket.socket(fileno=int(sys.argv[1].rsplit('/', 1)[1]))",
+            "s.sendall(b'{\"event\":\"file-loaded\"}\\n')",
+            "s.settimeout(2)",
+            "got = b''",
+            "try:",
+            "    while chunk := s.recv(65536): got += chunk",
+            "except TimeoutError: pass",
+            "open('" <> (dir </> "wire") <> "', 'wb').write(got)"
+          ]
+        getPermissions fake >>= setPermissions fake . setOwnerExecutable True
+        done <- newEmptyMVar
+        let subs = replicate n (ExternalSubtitle "http://x/s" "t" Nothing)
+        p <- startMpvWith defaultMpvConfig {mpvPath = fake} request {playSubtitles = subs} $ \case
+          Ended _ -> putMVar done ()
+          _ -> pure ()
+        replicateM_ n (playerCommand p (SeekBy 1))
+        timeout 30000000 (takeMVar done) `shouldReturn` Just ()
+        sent <- B.lines <$> B.readFile (dir </> "wire")
+        filter (isNothing . (decodeStrict :: B.ByteString -> Maybe Value)) sent `shouldBe` []
+        length (filter ("\"seek\"" `B.isInfixOf`) sent) `shouldBe` n
+        length (filter ("\"sub-add\"" `B.isInfixOf`) sent) `shouldBe` n
 
   describe "controls" $ do
     it "sets speed, volume, mute and pause" $ needsMpv $ withWav $ \w ->
