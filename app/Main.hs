@@ -48,6 +48,6 @@ main = do
       done <- newEmptyMVar
       void $
         forkFinally
-          (emit (Ended (Failed "This terminal cannot show video. Use Ghostty or kitty, or run lazyfin --window")))
+          (emit (Ended (Failed "No video here: use Ghostty, kitty or --window")))
           (\_ -> putMVar done ())
       pure (Player (\_ -> pure ()) (readMVar done))

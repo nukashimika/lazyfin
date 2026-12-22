@@ -80,9 +80,10 @@ started env i result = do
       | current -> withPlaying i (\now -> Just now{pPlayer = Just p})
       | otherwise -> liftIO (playerCommand p Quit) -- replaced while it was still starting
     Left e -> when current $ do
+      was <- gets (fmap pItem . playing)
       modify $ \st -> st{playing = Nothing}
       syncQueue
-      leaveCinema env
+      mapM_ (goBack env . itemKind) was
       failed env e
 
 played :: Env -> Int -> PlayerEvent -> M ()
@@ -95,7 +96,9 @@ played env i = \case
       modify $ \st -> (everyView (\v -> v{vStale = True}) st){playing = Nothing}
       syncQueue
       case reason of
-        Failed why -> problem ("Playback failed: " <> why)
+        Failed why -> do
+          problem ("Playback failed: " <> why)
+          mapM_ (goBack env . itemKind) was
         Finished -> advance env was
         Stopped -> pure ()
       gets (isJust . playing) >>= \going -> unless going (leaveCinema env)
@@ -117,6 +120,15 @@ stopPlayback env = do
   if isJust (playing st) && isNothing (playing st')
     then put st' >> syncQueue >> leaveCinema env
     else command Quit
+
+-- | After a failure, the page the item was chosen from, ready to try something else.
+goBack :: Env -> ItemKind -> M ()
+goBack env kind = do
+  st <- get
+  forM_ (afterFailure kind st) $ \from -> do
+    put (leftCinema st)
+    switchDest env from
+    modify $ \s -> s{focus = FMain} -- on the results, not in the search field
 
 -- | Music always continues; video only when autoplay is on.
 advance :: Env -> Maybe Item -> M ()

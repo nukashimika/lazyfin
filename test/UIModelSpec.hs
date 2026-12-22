@@ -108,6 +108,15 @@ spec = do
       videoRect watching{bare = True} `shouldBe` Just (Rect 0 0 100 30)
       videoRect watching{bare = True, notice = Just (Problem "no")} `shouldBe` Just (Rect 0 0 100 29)
 
+  describe "failed playback" $ do
+    let onNow = initialState{dest = DNow, cameFrom = DSearch}
+    it "returns to the previous page, with or without the video view" $ do
+      afterFailure Movie onNow{cinema = True} `shouldBe` Just DSearch
+      afterFailure Movie onNow `shouldBe` Just DSearch
+    it "stays put when browsing elsewhere or when music fails" $ do
+      afterFailure Movie onNow{dest = DHome} `shouldBe` Nothing
+      afterFailure Song onNow `shouldBe` Nothing
+
   describe "leaving" $ do
     it "quits a player that is still starting and waits for it" $ do
       done <- newEmptyMVar

@@ -203,3 +203,9 @@ signedOut st =
     , dest = DHome
     , focus = FMain
     }
+
+-- | Where to go back to when an item of this kind fails to play.
+afterFailure :: ItemKind -> St -> Maybe Dest
+afterFailure kind st
+  | kind /= Song && dest st == DNow = Just (cameFrom st)
+  | otherwise = Nothing

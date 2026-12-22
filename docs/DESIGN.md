@@ -62,6 +62,8 @@ Playback keys work everywhere while something plays and are inert otherwise. Wit
 
 In the video view `f` hides the controls; a notice still takes one row. Music starting closes the view. `s` also stops a player that is still starting.
 
+Video that fails to play returns from Now playing to the page it was chosen from, cursor where it was, with the reason as an error notice.
+
 ## 3. Shell
 
 Width W, height H. Regions are separated by a one-cell rule `│` in *faint*. No outer border, no boxes around regions. Every column has 1 cell of left and right padding.
