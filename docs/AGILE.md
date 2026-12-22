@@ -115,9 +115,10 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| S7 D6 D7 D8 | | S2 S3 | | T2 S8 | T1 S9 S1 S4 S5 S6 D1 D2 D3 D4 D5 |
+| S7 D6 D7 D9 | | S2 S3 D8 | | T2 S8 | T1 S9 S1 S4 S5 S6 D1 D2 D3 D4 D5 |
 
-D7: mpv's own shared-memory object may outlive a killed Lazyfin (unverified). D8: in `--demo` with mpv, seeking does
+D9: mpv's own shared-memory object may outlive a killed Lazyfin (not reproduced; done when, after SIGKILL and the next
+start, it is gone and no other program's object is touched). D8: in `--demo` with mpv, seeking does
 nothing. Candidate, unverified: on direct play the server's default audio track may be ignored.
 T2 awaits a real kill-and-restart; S8 a picture in the terminal; S2 has not passed at 1.5x.
 
@@ -166,7 +167,9 @@ profile showed list cells piling up: an unevaluated field kept every frame's sha
 | main | a daily scrum and retrospective at each sprint boundary (skipped since Sprint 0) | stating a cause before reproducing it (D1) | seeing each new check fail first |
 | graphics | building and testing from HEAD plus only one's own files | running mpv while someone else is measuring | probing real mpv before designing around it |
 | audio | recording machine load with every timing figure | letting tools pick shared resources (it took the `:0` display socket) | control runs that must fail |
-| owner | pending | pending | pending |
+| owner | a real-binary check for every UI story | leaving the shared tree red between a failing test and its fix | a failing test first, against today's behaviour |
+
+Priority (Product Owner): S3, D8, S7, D6, D7.
 
 Actions: timing runs get a quiet slot, arranged by the Scrum Master, and record the load; test tools use fixed,
 checked resources only.
