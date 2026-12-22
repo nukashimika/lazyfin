@@ -1,0 +1,16 @@
+# Risk register
+
+| Id | Risk | Likelihood / impact | Mitigation | Owner | State |
+|---|---|---|---|---|---|
+| R1 | mpv hides years of edge cases (timestamps, odd containers, subtitle formats) | high / high | parity criteria in the backlog; mpv removed last, only on acceptance | owner | open |
+| R2 | A memory or thread bug in C crashes the whole TUI (mpv was a separate process) | medium / high | one owner per allocation; sanitizer runs in Sprint 6 | graphics | open |
+| R3 | Token reaches FFmpeg log output | medium / high | silence or filter av_log; test with a marked token | owner | open; FFmpeg options alone are not enough, see R10 |
+| R4 | Sync and hardware decode cannot be fully verified on a virtual display and null sink | certain / medium | state the limit; stakeholder checks on real hardware | audio | open |
+| R5 | No real Jellyfin server available to agents | certain / medium | fake server; stakeholder feedback | owner | open |
+| R6 | `/home` 95% full (5.7 GB free) | medium / medium | builds in /tmp; check `df` | graphics | open |
+| R7 | Uncommitted `modul` typo in `app/Main.hs`, not made by this team, breaks the executable build | certain / medium | build library and tests only; stakeholder to decide before wiring | main | closed: fixed with the stakeholder's approval |
+| R8 | TLS verification may not carry to HLS sub-requests (this FFmpeg build verifies by default, per `graphics`; set explicitly anyway); the token is in every request | medium / high | N41: test against a bad certificate, including segments | jellyfin | open; N41 now gates N40, N42 and N52 |
+| R9 | Removing mpv would take `stripApiKey` (used by `Jellyfin.Client`) and the demo's `edl://` media with it | certain / low | move and replace before removal (N35) | owner | open |
+| R10 | FFmpeg 9.1 sends our auth header to another origin after a 302 and for cross-origin HLS entries (reproduced by `audio`); blocks N41 | certain / high | engine must control sub-requests | graphics | open |
+| R11 | A missing `PULSE_SINK` still accepts writes, so sound can reach the real speakers | medium / medium | tests verify the sink exists; null output for tests | audio | open |
+| R12 | Engine case `play-hevc10` failed once under load (output cut), passed 28 reruns; cause unknown | unknown / medium | `qa` to reproduce under load before the engine becomes default | qa | open |
