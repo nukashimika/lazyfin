@@ -54,3 +54,6 @@ Ruling: stereo-only is a parity gap, to be closed before mpv removal.
 
 ### Engine accepted for commit (opt-in)
 `qa`: PASS. `main`: `scripts/ci.sh` exit 0, engine 31/31, cabal 129/0. N41 stays open until `qa` passes the certificate message.
+
+### N41 accepted
+`qa`: PASS on 75f4e73 (certificate message asserted; fake servers only, no real Jellyfin server).

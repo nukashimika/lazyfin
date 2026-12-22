@@ -13,4 +13,4 @@
 | R9 | Removing mpv would take `stripApiKey` (used by `Jellyfin.Client`) and the demo's `edl://` media with it | certain / low | move and replace before removal (N35) | owner | open |
 | R10 | FFmpeg 9.1 sends our auth header to another origin after a 302 and for cross-origin HLS entries (reproduced by `audio`); blocks N41 | certain / high | engine must control sub-requests | graphics | open |
 | R11 | A missing `PULSE_SINK` still accepts writes, so sound can reach the real speakers | medium / medium | tests verify the sink exists; null output for tests | audio | open |
-| R12 | Engine case `play-hevc10` failed once under load (output cut), passed 28 reruns; cause unknown | unknown / medium | `qa` to reproduce under load before the engine becomes default | qa | open |
+| R12 | Engine case `play-hevc10` failed once under load (output cut), passed 28 reruns; cause unknown | unknown / medium | `qa` to reproduce under load before the engine becomes default | qa | open: not reproduced in 432 loaded runs; possible cause (in-place fixture rebuilds) fixed, unproven |
