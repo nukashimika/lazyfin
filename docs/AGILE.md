@@ -115,7 +115,11 @@ Total 40 points. Sprint 0 commits T1 and S9: 6.
 
 | Backlog | Ready | In Progress | Code Review | Integration Testing | Done |
 |---|---|---|---|---|---|
-| S3 S7 D6 D7 | | S2 S8 T2 | D1 | | T1 S9 S1 S4 S5 S6 D2 D3 D4 D5 |
+| S7 D6 D7 D8 | | S2 S3 | | T2 S8 | T1 S9 S1 S4 S5 S6 D1 D2 D3 D4 D5 |
+
+D7: mpv's own shared-memory object may outlive a killed Lazyfin (unverified). D8: in `--demo` with mpv, seeking does
+nothing. Candidate, unverified: on direct play the server's default audio track may be ignored.
+T2 awaits a real kill-and-restart; S8 a picture in the terminal; S2 has not passed at 1.5x.
 
 D6 also covers: a stuck mpv is sent SIGTERM but never SIGKILL.
 
@@ -154,6 +158,18 @@ not the latency of a real monitor or sound card. Speed change was not measured.
 **D1, memory** (2026-12-22): a 20-minute soak passed the threshold, but Lazyfin grew about 8 MB a minute. A heap
 profile showed list cells piling up: an unevaluated field kept every frame's shared-memory name. After the fix a
 5-minute profile is flat (about 1.9 MB live). The earlier near-full memory and reboot are **not explained**.
+
+## Daily scrum and retrospective, Sprints 1-3
+
+| Who | Start | Stop | Continue |
+|---|---|---|---|
+| main | a daily scrum and retrospective at each sprint boundary (skipped since Sprint 0) | stating a cause before reproducing it (D1) | seeing each new check fail first |
+| graphics | building and testing from HEAD plus only one's own files | running mpv while someone else is measuring | probing real mpv before designing around it |
+| audio | recording machine load with every timing figure | letting tools pick shared resources (it took the `:0` display socket) | control runs that must fail |
+| owner | pending | pending | pending |
+
+Actions: timing runs get a quiet slot, arranged by the Scrum Master, and record the load; test tools use fixed,
+checked resources only.
 
 ## Metrics
 
