@@ -36,6 +36,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as B
 import Data.IORef
+import qualified Data.IntSet as IntSet
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Graphics.Vty as V
@@ -82,13 +83,14 @@ data Screen = Screen
   , lock :: MVar ()
   , video :: IORef Video
   , cells :: IORef (Int, Int) -- ^ terminal columns and rows
+  , stills :: IORef IntSet.IntSet -- ^ uploaded posters the terminal still holds
   }
 
 noVideo :: Video
 noVideo = Video Nothing Nothing Nothing 0 Nothing
 
 newScreen :: Info -> IO Screen
-newScreen info = Screen info <$> newMVar () <*> newIORef noVideo <*> newIORef (80, 24)
+newScreen info = Screen info <$> newMVar () <*> newIORef noVideo <*> newIORef (80, 24) <*> newIORef IntSet.empty
 
 setSize :: Screen -> (Int, Int) -> IO ()
 setSize screen = writeIORef (cells screen)
@@ -147,8 +149,9 @@ readSome fd = do
     got <- fdReadBuf fd buf 256
     BS.packCStringLen (castPtr buf, fromIntegral got)
 
+-- | A terminal that has gone is not an error: what follows a write still has to run.
 writeAll :: B.ByteString -> IO ()
-writeAll bytes = BS.useAsCStringLen bytes $ \(start, len) -> go (castPtr start) len
+writeAll bytes = BS.useAsCStringLen bytes (\(start, len) -> go (castPtr start) len) `catch` \(_ :: IOException) -> pure ()
   where
     go _ 0 = pure ()
     go p left = do
@@ -235,10 +238,13 @@ showFrame screen f = withMVar (lock screen) $ \_ -> do
             -- A short read means mpv was between frames.
             Just bytes | BS.length bytes >= fWidth f * fHeight f * 3 -> do
               name <- ownName (copies v)
-              BS.writeFile ("/dev/shm/" <> name) bytes
               -- The terminal has normally unlinked it; this bounds what a slow one can pile up.
               ownName (copies v - kept) >>= remove . ("/dev/shm/" <>)
-              pure (Just (B64.encode (B.pack ('/' : name))))
+              let path' = "/dev/shm/" <> name
+              try (BS.writeFile path' bytes) >>= \case
+                -- No room: drop the frame rather than stop the video.
+                Left (_ :: IOException) -> Nothing <$ remove path'
+                Right () -> pure (Just (B64.encode (B.pack ('/' : name))))
             _ -> pure Nothing
       case pixels of
         Nothing -> writeIORef (video screen) v'
@@ -362,15 +368,20 @@ n = B.pack . show
 size. The terminal scales to fit the cells, keeping the aspect ratio.
 -}
 sendImage :: Screen -> Int -> (Int, Int) -> (Int, Int) -> BS.ByteString -> IO ()
-sendImage screen i (cols, rows) (w, h) rgb = withMVar (lock screen) $ \_ ->
+sendImage screen i (cols, rows) (w, h) rgb = withMVar (lock screen) $ \_ -> do
+  modifyIORef' (stills screen) (IntSet.insert i)
   writeAll $
     chunked
       ("a=T,U=1,f=24,i=" <> n i <> ",s=" <> n w <> ",v=" <> n h <> ",c=" <> n cols <> ",r=" <> n rows <> ",q=2")
       (B64.encode rgb)
 
 dropImages :: Screen -> [Int] -> IO ()
-dropImages screen ids = unless (null ids) $ withMVar (lock screen) $ \_ ->
-  writeAll (mconcat [apc ("a=d,d=I,i=" <> n i <> ",q=2") "" | i <- ids])
+dropImages screen ids = unless (null ids) $ withMVar (lock screen) $ \_ -> do
+  modifyIORef' (stills screen) (\held -> foldr IntSet.delete held ids)
+  writeAll (deleteImages ids)
+
+deleteImages :: [Int] -> B.ByteString
+deleteImages ids = mconcat [apc ("a=d,d=I,i=" <> n i <> ",q=2") "" | i <- ids]
 
 {- | Text that the terminal replaces with image cells. Each row's first cell
 names its row; the rest follow on. The text colour must be the image number.
@@ -388,4 +399,7 @@ release :: Screen -> IO ()
 release screen = do
   setVideo screen Nothing
   endVideo screen
-  withMVar (lock screen) $ \_ -> writeAll (apc "a=d,d=A,q=2" "")
+  withMVar (lock screen) $ \_ -> do
+    -- Posters are virtual placements, which "delete all" does not reach.
+    held <- readIORef (stills screen)
+    writeAll (deleteImages (IntSet.toList held) <> apc "a=d,d=A,q=2" "")

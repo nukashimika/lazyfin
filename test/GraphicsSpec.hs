@@ -2,7 +2,14 @@
 
 module GraphicsSpec (spec) where
 
+import Control.Exception (bracket, finally)
+import Control.Monad (forM_)
+import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as B
+import System.Directory
+import System.IO (hFlush, stdout)
+import System.Posix.IO
+import System.Posix.Process (getProcessID)
 import Test.Hspec hiding (fit)
 
 import Terminal.Graphics
@@ -27,5 +34,49 @@ spec = do
     let info = Info 8 16 True True
     fit info (Rect 0 0 100 40) (1280, 720) `shouldBe` Rect 0 6 100 28
     fit info (Rect 0 0 200 20) (1280, 720) `shouldBe` Rect 64 0 71 20
+  describe "on a terminal that is gone" $ do
+    it "still removes the shared memory, without throwing" $ withVideo $ \screen mpv copy frame -> do
+      showFrame screen frame
+      mapM doesFileExist [mpv, copy] `shouldReturn` [True, True]
+      writingTo "/dev/full" (release screen)
+      mapM doesFileExist [mpv, copy] `shouldReturn` [False, False]
+
+    it "takes a frame without throwing" $ withVideo $ \screen _ _ frame ->
+      writingTo "/dev/full" (showFrame screen frame)
+
+  it "drops a frame it cannot copy" $ withVideo $ \screen _ copy frame -> do
+    createDirectory copy -- stands in for a full /dev/shm
+    writingTo "/dev/null" (showFrame screen frame) `finally` removeDirectory copy
+
+  it "deletes the posters it still holds when it leaves" $ do
+    screen <- newScreen (Info 8 16 True True)
+    let out = "/tmp/lazyfin-graphics-spec"
+    writeFile out ""
+    writingTo out $ do
+      forM_ [101, 102] $ \i -> sendImage screen i (1, 1) (1, 1) "rgb"
+      dropImages screen [101]
+    writeFile out ""
+    writingTo out (release screen)
+    sent <- B.readFile out
+    removeFile out
+    sent `shouldSatisfy` B.isInfixOf "a=d,d=I,i=102,"
+    sent `shouldSatisfy` (not . B.isInfixOf "i=101,")
   where
+    -- A screen showing video, an object standing in for mpv's, and where the first copy goes.
+    withVideo act = do
+      pid <- show <$> getProcessID
+      let name = "lazyfin-spec-" <> pid
+          mpv = "/dev/shm/" <> name
+          copy = "/dev/shm/lazyfin-" <> pid <> "-0"
+      B.writeFile mpv "rgbrgb"
+      screen <- newScreen (Info 8 16 True True)
+      writingTo "/dev/null" (setVideo screen (Just (Rect 0 0 10 5)))
+      act screen mpv copy (Frame 2 1 True (B64.encode (B.pack ('/' : name))))
+        `finally` (removePathForcibly mpv >> removePathForcibly copy)
+    -- The module writes straight to descriptor 1.
+    writingTo path act = do
+      hFlush stdout
+      bracket (dup stdOutput) (\saved -> dupTo saved stdOutput >> closeFd saved) $ \_ -> do
+        bracket (openFd path WriteOnly defaultFileFlags) closeFd $ \fd -> () <$ dupTo fd stdOutput
+        act
     chunksOf n s = if B.null s then [] else B.take n s : chunksOf n (B.drop n s)
