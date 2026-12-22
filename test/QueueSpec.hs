@@ -21,7 +21,7 @@ spec = describe "queue" $ do
     remove 1 q `shouldBe` q
   it "shuffles only what is still to come" $
     property $ \(NonEmpty xs) i seed ->
-      let Just before = fromList (xs :: [Int]) i
-          after = shuffle (mkStdGen seed) before
-          keep = take (position before + 1)
-       in keep (items after) == keep (items before) && sort (items after) == sort xs
+      let original = maybe (error "empty queue") id (fromList (xs :: [Int]) i)
+          shuffled = shuffle (mkStdGen seed) original
+          keep = take (position original + 1)
+       in keep (items shuffled) == keep (items original) && sort (items shuffled) == sort xs

@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -Wno-missing-fields #-} -- the stub Backend fills only what is used
 module SessionSpec (spec) where
 
 import Control.Concurrent (threadDelay)
