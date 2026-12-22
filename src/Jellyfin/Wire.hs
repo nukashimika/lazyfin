@@ -162,11 +162,19 @@ data WDetails = WDetails
   }
 
 instance FromJSON WDetails where
-  parseJSON = withObject "BaseItemDto" $ \o ->
+  parseJSON = withObject "BaseItemDto" $ \o -> do
+    -- The audio the server would pick for this user, which need not be the file's default.
+    preferred <-
+      o .:? "MediaSources" .!= [] >>= \case
+        source : _ -> source .:? "DefaultAudioStreamIndex"
+        [] -> pure Nothing
+    let serverDefault s = case preferred of
+          Just i | streamKind s == AudioTrack -> s{streamDefault = streamIndex s == i}
+          _ -> s
     WDetails
       <$> (o .:? "People" .!= [] >>= traverse person)
       <*> (o .:? "Chapters" .!= [] >>= traverse chapter)
-      <*> (sortOn streamIndex . catMaybes <$> (o .:? "MediaStreams" .!= [] >>= traverse stream))
+      <*> (map serverDefault . sortOn streamIndex . catMaybes <$> (o .:? "MediaStreams" .!= [] >>= traverse stream))
     where
       person = withObject "BaseItemPerson" $ \o -> do
         name <- o .:? "Name" .!= ""

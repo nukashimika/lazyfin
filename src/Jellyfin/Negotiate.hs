@@ -200,7 +200,8 @@ plan (wantAudio, wantSubtitle) info = do
       , planLiveStream = sourceLiveStream source
       , planPath = if direct then Nothing else sourceTranscodingUrl source
       , planSubtitles = map snd served
-      , planAudioTrack = wantAudio >>= (`mpvId` audios)
+      -- mpv picks by the file's flags, so the server's choice has to be said.
+      , planAudioTrack = audio >>= (`mpvId` audios)
       , planSubtitleTrack = case wantSubtitle of
           Just (-1) -> Just 0
           Just i -> mpvId i subtitles <|> if direct then Nothing else Just 0

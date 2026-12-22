@@ -98,6 +98,21 @@ spec = describe "Jellyfin" $ do
     planStreams p [track AudioTrack 2, track SubtitleTrack 1] `shouldBe` (Just 2, Just 3)
     planStreams p [track AudioTrack 1] `shouldBe` (Just 1, Just (-1))
 
+  it "starts direct play on the server's audio default when nothing is chosen here" $ do
+    info <- load "playbackinfo.json"
+    let french = info{infoSources = [m{sourceDefaultAudio = Just 2} | m <- infoSources info]}
+    fmap planAudioTrack (plan (Nothing, Nothing) french) `shouldBe` Right (Just 2)
+    fmap planAudioTrack (plan (Just 1, Nothing) french) `shouldBe` Right (Just 1)
+
+  it "names the server's audio default as the default in details" $ do
+    let item =
+          "{\"MediaSources\":[{\"DefaultAudioStreamIndex\":2}],\"MediaStreams\":[{\
+          \\"Type\":\"Audio\",\"Index\":1,\"IsDefault\":true},{\
+          \\"Type\":\"Audio\",\"Index\":2},{\
+          \\"Type\":\"Subtitle\",\"Index\":3,\"IsDefault\":true}]}"
+    Right (WDetails _ _ streams) <- pure (eitherDecodeStrict item)
+    [(streamIndex m, streamDefault m) | m <- streams] `shouldBe` [(1, False), (2, True), (3, True)]
+
   it "maps tracks on a transcode, where only served subtitles exist" $ do
     Right p <- plan (Nothing, Just 3) <$> load "transcodeinfo.json"
     (planMethod p, planAudioTrack p, planSubtitleTrack p) `shouldBe` (Transcode, Nothing, Just 1)
