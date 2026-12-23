@@ -57,9 +57,16 @@ static void check_track(lf_engine *e, const char *name, int id, double seconds, 
           "%s at %d,%d-%d,%d, wanted 220,280-419,319", name, x0, y0, x1, y1);
 }
 
+/* Nothing listens: the video runs the clock, and the sound is still consumed. */
+static void discard_sound(lf_engine *e) {
+  static float samples[4800 * 2];
+  lf_pcm p;
+  lf_pcm_read(e, samples, 4800, 2, &p, 0);
+}
+
 static lf_engine *open_(const char *url, const lf_subtitle_source *external, int count, int paused, int track, double start) {
   lf_config c = {.url = url, .speed = 1, .paused = paused, .video_width = 640, .video_height = 640,
-                 .null_audio = 1, .subtitle_track = track, .subtitles = external, .subtitle_count = count, .start = start};
+                 .subtitle_track = track, .subtitles = external, .subtitle_count = count, .start = start};
   int error;
   lf_engine *e = lf_open(&c, &error);
   if (!e) {
@@ -94,10 +101,14 @@ int main(int argc, char **argv) {
   e = open_(media, NULL, 0, 0, 3, 0);
   lf_engine *bare = open_(media, NULL, 0, 0, 0, 0);
   long seen = 0;
+  lf_pcm_lost(e);
+  lf_pcm_lost(bare);
   for (int i = 0; i < 160; i++) {
     int w, h, x0, y0, x1, y1;
     int a = lf_video_next(e, with, sizeof with, &w, &h, 25);
     int b = lf_video_next(bare, plain, sizeof plain, &w, &h, 25);
+    discard_sound(e);
+    discard_sound(bare);
     lf_status s;
     lf_get_status(e, &s);
     if (a == 1 && b == 1 && s.position > 1.3 && s.position < 2.7) seen += changed(&x0, &y0, &x1, &y1) > 4000;

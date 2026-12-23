@@ -5,7 +5,7 @@
  * lf_video_next blocks (for at most its timeout); everything else returns at
  * once, so it is safe next to the UI. Unless audio_only, keep calling
  * lf_video_next: unconsumed pictures stall the demuxer and playback never
- * finishes. The engine never calls back into Haskell
+ * finishes. The same holds for lf_pcm_read and sound. The engine never calls back into Haskell
  * and never writes to stdout or stderr: the terminal belongs to the UI.
  *
  * Times are seconds from the start of the media.
@@ -61,8 +61,6 @@ typedef struct lf_config {
   int video_width;         /* box to fit frames into, pixels */
   int video_height;
   int hardware_decode;     /* try VA-API, fall back to software */
-  int null_audio;          /* tests: no sound server, consume in real time;
-                              audio_failed stays 0 */
   int audio_track;         /* 0: the file's default */
   int subtitle_track;      /* -1: the file's default or forced; 0: off */
   const lf_subtitle_source *subtitles;
@@ -94,6 +92,57 @@ typedef struct lf_track {
   char language[16];
   char codec[32];
 } lf_track;
+
+/* ---- Sound --------------------------------------------------------------
+ *
+ * The engine decodes, resamples and changes tempo; the caller owns the output
+ * device and pulls. Samples are interleaved float at LF_PCM_RATE in SDL3's
+ * order for the channel count: mono, stereo, 2.1, quad, 4.1 (FL FR LFE BL BR),
+ * 5.1, 6.1, 7.1. FFmpeg's default layouts differ at 4 and 5 channels.
+ * Gain, pausing the device and latency are the caller's. All lf_pcm_* calls
+ * come from one thread at a time.
+ */
+#define LF_PCM_RATE 48000
+#define LF_PCM_MAX_CHANNELS 8
+
+typedef struct lf_pcm {
+  unsigned serial; /* a change means: drop everything queued in the device */
+  int paused;
+  int volume;      /* 0 .. 100; the caller applies it, cubed, as linear gain */
+  int muted;
+  int frames;      /* written to out; may be 0 */
+  int eof;         /* every sample of this serial has been handed out */
+  double speed;    /* tempo these samples were made at */
+  double end;      /* media time after the last sample handed out */
+} lf_pcm;
+
+/* Fill *chunk (always) and up to max_frames frames of out, waiting at most
+ * timeout_ms for data. Returns LF_OK, LF_ERR_STOPPED once the state is
+ * LF_ENDED, or LF_ERR_ARGUMENT (channels outside 1 .. LF_PCM_MAX_CHANNELS).
+ * The channel count may differ from the previous call. */
+int lf_pcm_read(lf_engine *engine, float *out, int max_frames, int channels,
+                lf_pcm *chunk, int timeout_ms);
+
+/* The media time being heard now is pts, advancing at speed for at most
+ * horizon real seconds. Call when the device has taken data, not while paused.
+ * A stale serial is ignored. */
+void lf_pcm_heard(lf_engine *engine, unsigned serial, double pts, double speed,
+                  double horizon);
+
+/* After eof: the last sample of this serial has been heard. */
+void lf_pcm_drained(lf_engine *engine, unsigned serial);
+
+/* No sound is possible (no device, or it stopped taking data). audio_failed is
+ * set and video runs the clock; keep calling lf_pcm_read, which then discards
+ * at playback pace and returns no frames. Lasts until lf_pcm_found. */
+void lf_pcm_lost(lf_engine *engine);
+
+/* There is an output again after lf_pcm_lost; otherwise does nothing. Sound
+ * resumes from the current position without a seek: what was discarded stays
+ * discarded and reads give silence up to the next audio still queued. The clock
+ * runs on unheard until lf_pcm_heard takes it back. audio_failed stays set if
+ * there is no decoder. */
+void lf_pcm_found(lf_engine *engine);
 
 /* Copies the config and starts playing in the background; open failures show
  * up in the status. NULL on failure, with the LF_ERR_ code in *error. */

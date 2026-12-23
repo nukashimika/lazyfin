@@ -20,6 +20,7 @@ import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
 import System.Directory
 import System.FilePath ((</>))
+import System.Posix.Files (ownerModes, setFileMode)
 import System.Posix.Temp (mkdtemp)
 import System.Process (callProcess)
 import System.IO
@@ -38,7 +39,8 @@ request = PlayRequest
     playAudioTrack = Nothing,
     playSubtitleTrack = Nothing,
     playSpeed = 1,
-    playAudioOnly = False
+    playAudioOnly = False,
+    playAudioDelay = 0
   }
 
 header :: T.Text
@@ -64,6 +66,7 @@ run req cmds = do
     case e of
       Status _ -> void (tryPutMVar first ())
       Ended _ -> void (tryPutMVar first ())
+      AudioMissing _ -> pure ()
   takeMVar first
   mapM_ (\c -> threadDelay 500000 >> playerCommand p c) cmds
   timeout 20000000 (playerWait p) >>= (`shouldSatisfy` isJust)
@@ -106,6 +109,7 @@ driving start req act = do
   p <- start req $ \case
     Status s -> writeIORef latest (Just s)
     Ended r -> writeIORef final (Just r)
+    AudioMissing _ -> pure ()
   let await ok = do
         found <- timeout 10000000 poll
         maybe (readIORef latest >>= \l -> readIORef final >>= \f -> fail ("never satisfied; last " <> show (l, f))) pure found
@@ -204,6 +208,33 @@ spec = do
       got <- withServer $ \u -> () <$ run request {playUrl = T.pack u} []
       got `shouldSatisfy` ("Authorization: MediaBrowser Token=\"s3cr3t\"" `isInfixOf`)
       takeWhile (/= '\r') got `shouldBe` "GET /v?x=1 HTTP/1.1"
+    it "plays on and says so when there is no audio device" $ needsMpv $ withWav $ \w -> do
+      missing <- newEmptyMVar
+      let silent = headless {extraArgs = ["--no-config", "--vo=null", "--ao=pulse", "--pulse-host=unix:/nonexistent"]}
+      player <- startMpvWith silent w $ \case
+        AudioMissing b -> void (tryPutMVar missing b)
+        _ -> pure ()
+      timeout 10000000 (takeMVar missing) `shouldReturn` Just True
+      playerCommand player Quit
+      timeout 10000000 (playerWait player) >>= (`shouldSatisfy` isJust)
+
+    it "tells mpv the audio delay as it is, and nothing for none" $ do
+      tmp <- getTemporaryDirectory
+      bracket (mkdtemp (tmp </> "lazyfin-argv-")) removeDirectoryRecursive $ \dir -> do
+        let fake = dir </> "mpv"
+        writeFile fake ("#!/bin/sh\nprintf '%s\\n' \"$@\" > " <> dir </> "argv\n")
+        setFileMode fake ownerModes
+        let argv delay = do
+              done <- newEmptyMVar
+              _ <- startMpvWith headless {mpvPath = fake} request {playAudioDelay = delay} $ \case
+                Ended _ -> putMVar done ()
+                _ -> pure ()
+              timeout 10000000 (takeMVar done) `shouldReturn` Just ()
+              filter ("--audio-delay" `isPrefixOf`) . lines <$> (readFile (dir </> "argv") >>= \s -> length s `seq` pure s)
+        argv 0.25 `shouldReturn` ["--audio-delay=0.25"]
+        argv (-0.25) `shouldReturn` ["--audio-delay=-0.25"]
+        argv 0 `shouldReturn` []
+
     it "reports a load failure" $ needsMpv $ do
       events <- run request {playUrl = "/nonexistent"} []
       events `shouldSatisfy` \case
@@ -256,6 +287,7 @@ spec = do
       _ <- startMpvWith (video (\_ -> pure ()) (writeIORef removed True)) request {playUrl = T.pack (dir </> "a.mkv")} $ \case
         Status _ -> ioError (userError "broken")
         Ended r -> putMVar done r
+        AudioMissing _ -> pure ()
       timeout 10000000 (takeMVar done) >>= (`shouldSatisfy` \case Just (Failed _) -> True; _ -> False)
       readIORef removed `shouldReturn` True
 
@@ -307,6 +339,7 @@ spec = do
         p <- startMpvWith defaultMpvConfig {mpvPath = fake} request $ \case
           Status _ -> void (tryPutMVar ready ())
           Ended r -> putMVar done r
+          AudioMissing _ -> pure ()
         timeout 5000000 (takeMVar ready) `shouldReturn` Just ()
         playerCommand p Quit
         timeout 10000000 (takeMVar done) `shouldReturn` Just Stopped

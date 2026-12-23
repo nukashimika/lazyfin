@@ -73,3 +73,15 @@ Slow playback after pause with a real sound server. At start the offset is -24 m
 - `architect` found three window faults (overlap on a slow close, F when maximized, a dead window thread); `graphics`
   fixed them. `devops` raised `sdl2` to 2.5.6.1. `qa` PASS; `main` reran `scripts/ci.sh` and audited. N64 done. Untested:
   the closed-unexpectedly path, software renderer, queue auto-advance, Wayland, HiDPI, a real desktop. Freeze lifted.
+
+## 2026-12-22: move to SDL3 (stakeholder directive)
+
+- Window and audio output move to the `sdl3-hs` binding (github.com/klukaszek/sdl3-hs); its own C is accepted.
+  Checkpoint: tag `sdl3-migration-checkpoint`. FFmpeg decode, resampling and speed stay. Order: dependency, audio
+  boundary design, audio, window, `qa`. `libpulse` goes only after the sync check passes on SDL3.
+
+### Stakeholder decisions (2026-12-22)
+- Device loss: detect and recover, after an experiment. Supersedes the limits listed with the no-device banner.
+- Output device: system default only. This replaces the earlier ruling that device choice must stay possible
+  (`PULSE_SINK`, which SDL3 ignores).
+- `Playback/Mpv.hs` is assigned to `tui`.

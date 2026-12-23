@@ -3,6 +3,7 @@
 module UI.Draw (draw, cursor) where
 
 import Brick
+import Brick.Widgets.Center (hCenter)
 import Brick.Widgets.Edit (renderEditor)
 import Data.List (elemIndex)
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -51,7 +52,7 @@ layers st = case screen st of
       | otherwise = []
 
 shell :: St -> Widget Name
-shell st = vBox ([main'] <> [playerLine | lNowBar l] <> [keyBar st])
+shell st = vBox (banner st <> [main'] <> [playerLine | lNowBar l] <> [keyBar st])
   where
     l = layout st
     lk = look st
@@ -73,6 +74,9 @@ shell st = vBox ([main'] <> [playerLine | lNowBar l] <> [keyBar st])
         , [region (lMain l) (maybe emptyWidget page (topOf st))]
         , concat [[separator, region (lPanel l) (detailPanel st l)] | lPanel l > 0]
         ]
+
+banner :: St -> [Widget Name]
+banner st = [withAttr alarm (hCenter (txt "It appears you have no working audio device !")) | bannerRows st > 0]
 
 -- | Destinations in groups; the groups close up when height is short.
 sidebar :: St -> Int -> Int -> Widget Name
@@ -141,7 +145,7 @@ nowBar st p = Widget Greedy Fixed $ do
 
 -- | Controls under the video; the cells above are left for the terminal to fill.
 cinemaView :: St -> Playing -> Widget Name
-cinemaView st p = vBox (fill ' ' : under)
+cinemaView st p = vBox (banner st <> (fill ' ' : under))
   where
     lk = look st
     (w, _) = termSize st

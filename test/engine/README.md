@@ -7,7 +7,7 @@
 `subs_check.c` (local and over HTTP), `leaks.py` against the engine, `tls.py` (net.c alone) and `audio_test.py`. It fails on any sanitizer report or any engine output on
 stdout/stderr. `tsan.supp` ignores only calls made from inside FFmpeg. valgrind is not installed here.
 
-    python3 -I test/engine/audio_test.py [device]  # audio.c and clock.c; `device` also uses a null sink
+    python3 -I test/engine/audio_test.py           # audio.c and clock.c; silent
     python3 -I test/engine/fixtures.py          # media in /tmp/lazyfin-engine-fixtures (checks itself)
     python3 -I test/engine/server.py --self-test
     python3 -I test/engine/leaks.py [PLAYER...]   # N41; fails with plain FFmpeg
@@ -18,14 +18,15 @@ null sink), e2e (`test/e2e`, virtual display and null sink). Every new check is 
 
 ## Safety: sound
 
-With a `PULSE_SINK` that does not exist, and when the sink is removed mid-stream, `pa_simple` writes keep succeeding
-(observed, PipeWire 1.6.11): the sound goes to another sink, presumably the **default, audible** one. So a test that uses a real sound
-server must use `NullSink` from `test/e2e/av.py`, set the environment of `NullSink.native_env()` (`PULSE_PROP_OVERRIDE`;
-plain `PULSE_PROP` loses to the name the engine gives), start paused and
-call `holds_player()` before unpausing, and end the player before unloading the sink. Anything else uses the
-engine's null output.
+SDL3 ignores `PULSE_SINK`, and a stream whose sink is missing goes to the **default, audible** one. The device
+tests below therefore run a private PipeWire server with null sinks only (`pwrig.py`), which cannot reach the real
+server or any hardware. A test through the real server (`test/e2e`) must use `NullSink` from `test/e2e/av.py` with
+`NullSink.native_env()` (SDL held to PipeWire, `target.object` and `node.dont-fallback`), start paused, call
+`holds_player()` before unpausing, and end the player before unloading the sink. Anything else uses the engine's
+null output.
 
-    python3 -I test/engine/device.py            # playback speed on a real server, own null sink (not in run.py)
+    python3 -I test/engine/device.py            # speed through pause and seek, no sink, hung server (not in run.py)
+    python3 -I test/engine/multichannel.py      # which tone comes out of which speaker (not in run.py)
     LAZYFIN_ENGINE=native python3 -I test/e2e/av.py lazyfin     # N21 through the app; AUDIO_SHIFT=0.3 must fail
 
 ## Cases

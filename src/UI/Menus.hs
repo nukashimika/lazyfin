@@ -118,6 +118,8 @@ changeSetting env setting signOut = do
     SAudioLanguage -> languageMenu env (prefAudioLanguage p) (\l x -> x{prefAudioLanguage = l})
     SSubtitleLanguage -> languageMenu env (prefSubtitleLanguage p) (\l x -> x{prefSubtitleLanguage = l})
     SSpeed -> speedMenu env
+    SAudioDelay ->
+      openMenu "Audio delay" [check (d == prefAudioDelay p) (delayText d) (save (\x -> x{prefAudioDelay = d})) | d <- audioDelays]
     SBitrate -> bitrateMenu env
     STheme ->
       openMenu "Theme" [check (n == prefTheme p `mod` length themeNames) name (save (\x -> x{prefTheme = n})) | (n, name) <- zip [0 ..] themeNames]

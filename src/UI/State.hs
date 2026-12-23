@@ -105,6 +105,7 @@ data Playing = Playing
   , pMethod :: Maybe PlayMethod
   , pChapters :: [Chapter]
   , pOptions :: PlayOptions -- ^ what this play was asked for, to restart it with one change
+  , pNoAudio :: Bool -- ^ no working audio device
   }
 
 data St = St

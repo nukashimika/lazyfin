@@ -204,10 +204,12 @@ spec = describe "Jellyfin" $ do
     detailPeople d `shouldBe` [Person "A Director" "Director"]
     map chapterStart (detailChapters d) `shouldBe` [0, 300]
 
-    savePrefs reopened defaultPrefs{prefAudioLanguage = Just "fre"}
+    savePrefs reopened defaultPrefs{prefAudioLanguage = Just "fre", prefAudioDelay = 0.25}
     fmap prefAudioLanguage (loadPrefs reopened) `shouldReturn` Just "fre"
+    fmap prefAudioDelay (loadPrefs reopened) `shouldReturn` 0.25
 
     Right (request, report) <- preparePlayback reopened episode defaultOptions
+    playAudioDelay request `shouldBe` 0.25
     (playStart request, playMethod request, playAudioTrack request, playSubtitleTrack request)
       `shouldBe` (600, DirectPlay, Just 2, Just 0)
     playTitle request `shouldBe` "Example Show S01E02 - Pilot"

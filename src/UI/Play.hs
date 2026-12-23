@@ -55,7 +55,7 @@ startCurrent env opts fromStart =
       post env (Msg (started env i r))
       pure r
     liftIO (modifyIORef (starts env) (starting :))
-    modify $ \st -> st{playing = Just (Playing i item Nothing Nothing Nothing [] opts), notice = Nothing}
+    modify $ \st -> st{playing = Just (Playing i item Nothing Nothing Nothing [] opts False), notice = Nothing}
     syncQueue)
 
 -- | Start the current entry again, from where it is, with other options.
@@ -91,6 +91,7 @@ started env i result = do
 played :: Env -> Int -> PlayerEvent -> M ()
 played env i = \case
   Status s -> withPlaying i (\now -> Just now{pStatus = Just s})
+  AudioMissing b -> withPlaying i (\now -> Just now{pNoAudio = b})
   Ended reason -> do
     current <- isCurrent i
     when current $ do

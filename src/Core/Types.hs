@@ -159,11 +159,12 @@ data Prefs = Prefs
   , prefAutoplayNext :: Bool
   , prefTheme :: Int
   , prefAsciiOnly :: Bool
+  , prefAudioDelay :: Double -- ^ seconds the sound is delayed against the picture, as in mpv
   }
   deriving stock (Eq, Show)
 
 defaultPrefs :: Prefs
-defaultPrefs = Prefs Nothing Nothing False Nothing 1 True 0 False
+defaultPrefs = Prefs Nothing Nothing False Nothing 1 True 0 False 0
 
 -- * Remote control
 
@@ -251,6 +252,7 @@ data PlayRequest = PlayRequest
   , playSubtitleTrack :: Maybe Int -- ^ mpv subtitle id; Just 0: off
   , playSpeed :: Double
   , playAudioOnly :: Bool -- ^ music: no video window
+  , playAudioDelay :: Double -- ^ 'prefAudioDelay'
   }
   deriving stock (Eq, Show)
 
@@ -280,7 +282,10 @@ data PlayerStatus = PlayerStatus
 data EndReason = Finished | Stopped | Failed Text
   deriving stock (Eq, Show)
 
-data PlayerEvent = Status PlayerStatus | Ended EndReason
+data PlayerEvent
+  = Status PlayerStatus
+  | Ended EndReason
+  | AudioMissing Bool -- ^ there is no working audio device; playback goes on
   deriving stock (Eq, Show)
 
 data PlayerCommand

@@ -38,7 +38,7 @@ spec = describe "playItem" $ do
     runNotify onEvent silence statuses = do
       reports <- newIORef []
       let reporter state status = modifyIORef reports (++ [(state, statusPosition status)])
-          request = PlayRequest "url" (Secret "h") 0 "t" [] DirectPlay [] Nothing Nothing 1 False
+          request = PlayRequest "url" (Secret "h") 0 "t" [] DirectPlay [] Nothing Nothing 1 False 0
           backend = stub{preparePlayback = \_ _ -> pure (Right (request, reporter))}
           start _ emit = do
             mapM_ (emit . Status) statuses

@@ -1,6 +1,6 @@
 -- | Screen geometry, shared by drawing, scrolling and poster loading so they cannot disagree.
 module UI.Layout
-  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, gridFor, offsetFor, posterSlots, hasArt
+  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, bannerRows, gridFor, offsetFor, posterSlots, hasArt
   ) where
 
 import Data.Maybe (isJust, isNothing)
@@ -35,7 +35,7 @@ topOf st = case views st of
 videoRect :: St -> Maybe Rect
 videoRect st
   | cinema st, Browse <- screen st, isJust (playing st), isNothing (help st), isNothing (prompt st) =
-      Just (Rect 0 0 w (max 1 (h - below)))
+      Just (Rect 0 (bannerRows st) w (max 1 (h - below - bannerRows st)))
   | otherwise = Nothing
   where
     (w, h) = termSize st
@@ -45,6 +45,10 @@ videoRect st
         | not (bare st) -> 2
         | isJust (notice st) -> 1
         | otherwise -> 0
+
+-- | Rows the warning at the top takes.
+bannerRows :: St -> Int
+bannerRows st = if maybe False pNoAudio (playing st) then 1 else 0
 
 -- | Lines of a list shown under the video.
 menuRows :: St -> Menu -> Int
@@ -83,7 +87,7 @@ layout st =
   where
     (w, h) = termSize st
     nowBar = isJust (target st) || (isJust (playing st) && dest st /= DNow)
-    body = max 1 (h - 1 - (if nowBar then 1 else 0))
+    body = max 1 (h - 1 - bannerRows st - (if nowBar then 1 else 0))
     side
       | w >= 120 = 18
       | w >= 56 = 16

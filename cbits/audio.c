@@ -1,9 +1,9 @@
 /* Audio pipeline: queue -> decode -> float 48 kHz in the output's layout ->
- * atempo -> gain -> PulseAudio (or nothing). Owner `audio`.
+ * atempo. Owner `audio`.
  *
- * One thread owns everything here, the PulseAudio main loop included, and no
- * call in it blocks for more than a few milliseconds, so closing is prompt even
- * when the sound server has stalled. The controls only store atomics.
+ * No thread and no device: the caller pulls with lf_audio_read, which does the
+ * decoding, and reports back what has been heard (lf_pcm_* in
+ * lazyfin_engine.h). The controls and the queries only touch atomics.
  */
 #include "lazyfin_engine.h"
 #include "lf_internal.h"
@@ -13,44 +13,31 @@
 #include <libavfilter/buffersrc.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
-#include <pulse/pulseaudio.h>
 
 #include <math.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#define RATE 48000
-#define MAX_CHANNELS 8
-#define BUFFER_SECONDS 0.1
-#define STALL_SECONDS 5.0
-#define PROBE_SECONDS 1.0
+#define RATE LF_PCM_RATE
+#define MAX_CHANNELS LF_PCM_MAX_CHANNELS
 #define GAP_SECONDS 0.05    /* smaller timestamp jitter is left alone */
 #define MAX_GAP_SECONDS 600 /* beyond this the timestamps are not believed */
 
 struct lf_audio {
   lf_queue *in;
   lf_clock *clock;
-  pthread_t thread;
-  atomic_int quit, paused, muted, volume, failed;
+  atomic_int paused, muted, volume, failed, lost;
   _Atomic double speed;
   atomic_llong drained; /* serial, or -1 */
 
-  /* Below: the audio thread only. */
-  int null_output, device_failed, decoder_failed, corked;
-  pa_mainloop *loop;
-  pa_context *context;
-  pa_stream *stream;
-  pa_operation *drain;
+  /* Below: the reading thread only. */
+  int decoder_failed;
   AVChannelLayout layout; /* of everything from the resampler on */
   int channels;
   size_t frame_bytes;
-  double null_end;  /* null output: when what was written will have played */
-  double null_left; /* and what was left of it at a pause */
-  double stalled_since;
 
   unsigned serial;
   AVCodecContext *codec;
@@ -63,14 +50,16 @@ struct lf_audio {
   double graph_speed;
   AVFrame *frame, *filtered;
 
-  float *pending; /* stereo frames waiting for the device */
+  float *pending; /* frames not yet handed out */
   size_t pending_size, pending_at, pending_len;
   double skip_until;
   double in_end;    /* media time where the next input is expected; NAN: any */
   double media_end; /* media time at the end of pending */
+  double out_speed; /* tempo of what is in pending */
+  double unclocked; /* when to stop waiting for someone to set the clock; 0: not waiting */
   int have_output;  /* something of this serial reached pending */
-  int draining;     /* EOF seen; finish what is left */
-  lf_item held;     /* popped, not yet due (failed output only) */
+  int draining;     /* EOF seen; nothing more will be appended */
+  lf_item held;     /* popped, not yet due (no sound only) */
   int holding;
 };
 
@@ -85,211 +74,20 @@ static void nap(int ms) {
   nanosleep(&t, NULL);
 }
 
-/* ---- Output ------------------------------------------------------------- */
+/* ---- Layout ------------------------------------------------------------- */
 
-static void turn(lf_audio *a, int ms) {
-  if (pa_mainloop_prepare(a->loop, ms * 1000) >= 0 && pa_mainloop_poll(a->loop) >= 0)
-    pa_mainloop_dispatch(a->loop);
-}
-
-static void drain_cancel(lf_audio *a) {
-  if (!a->drain)
-    return;
-  pa_operation_cancel(a->drain);
-  pa_operation_unref(a->drain);
-  a->drain = NULL;
-}
-
-static void device_close(lf_audio *a) {
-  drain_cancel(a);
-  if (a->stream) {
-    pa_stream_disconnect(a->stream);
-    pa_stream_unref(a->stream);
-    a->stream = NULL;
-  }
-  if (a->context) {
-    pa_context_disconnect(a->context);
-    pa_context_unref(a->context);
-    a->context = NULL;
-  }
-  if (a->loop) {
-    pa_mainloop_free(a->loop);
-    a->loop = NULL;
-  }
-}
-
-static void device_fail(lf_audio *a) {
-  device_close(a);
-  a->device_failed = 1;
-  a->pending_len = a->pending_at = 0;
-}
-
-static int device_alive(lf_audio *a) {
-  return PA_CONTEXT_IS_GOOD(pa_context_get_state(a->context)) &&
-         (!a->stream || PA_STREAM_IS_GOOD(pa_stream_get_state(a->stream)));
-}
-
-/* Stereo unless the sink has more. */
-static void set_layout(lf_audio *a, uint64_t mask) {
+/* The speakers SDL3 assumes for a channel count, in its order. FFmpeg's default
+ * layout is the same except for four and five channels. */
+static void set_layout(lf_audio *a, int channels) {
   av_channel_layout_uninit(&a->layout);
-  av_channel_layout_from_mask(&a->layout, mask);
-  a->channels = a->layout.nb_channels;
-  a->frame_bytes = (size_t)a->channels * sizeof(float);
-}
-
-/* The positions both sides have a name for, in FFmpeg's order. */
-static const struct {
-  uint64_t av;
-  pa_channel_position_t pa;
-} positions[] = {
-    {AV_CH_FRONT_LEFT, PA_CHANNEL_POSITION_FRONT_LEFT},
-    {AV_CH_FRONT_RIGHT, PA_CHANNEL_POSITION_FRONT_RIGHT},
-    {AV_CH_FRONT_CENTER, PA_CHANNEL_POSITION_FRONT_CENTER},
-    {AV_CH_LOW_FREQUENCY, PA_CHANNEL_POSITION_LFE},
-    {AV_CH_BACK_LEFT, PA_CHANNEL_POSITION_REAR_LEFT},
-    {AV_CH_BACK_RIGHT, PA_CHANNEL_POSITION_REAR_RIGHT},
-    {AV_CH_BACK_CENTER, PA_CHANNEL_POSITION_REAR_CENTER},
-    {AV_CH_SIDE_LEFT, PA_CHANNEL_POSITION_SIDE_LEFT},
-    {AV_CH_SIDE_RIGHT, PA_CHANNEL_POSITION_SIDE_RIGHT},
-};
-#define POSITIONS (sizeof positions / sizeof *positions)
-
-/* The sink's speakers, or 0 for "use stereo": two or fewer, or positions with
- * no meaning (the AUX channels of pro-audio devices). */
-static uint64_t surround_mask(const pa_channel_map *map) {
-  uint64_t mask = 0;
-  if (!map || map->channels <= 2 || map->channels > MAX_CHANNELS)
-    return 0;
-  for (int c = 0; c < map->channels; c++) {
-    size_t i = 0;
-    while (i < POSITIONS && positions[i].pa != map->map[c])
-      i++;
-    if (i == POSITIONS || (mask & positions[i].av))
-      return 0;
-    mask |= positions[i].av;
-  }
-  return mask;
-}
-
-/* A new stream, corked if asked, waited for. With PA_STREAM_FIX_CHANNELS the
- * server replaces the channel map by the sink's. */
-static int stream_connect(lf_audio *a, const pa_channel_map *map, int flags, double give_up) {
-  const pa_sample_spec spec = {PA_SAMPLE_FLOAT32NE, RATE, map->channels};
-  const uint32_t none = (uint32_t)-1;
-  const pa_buffer_attr attr = {
-      .maxlength = none, .tlength = (uint32_t)((size_t)(RATE * BUFFER_SECONDS) * map->channels * sizeof(float)),
-      .prebuf = none, .minreq = none, .fragsize = none};
-  a->stream = pa_stream_new(a->context, "playback", &spec, map);
-  if (!a->stream || pa_stream_connect_playback(a->stream, NULL, &attr, (pa_stream_flags_t)flags, NULL, NULL) < 0)
-    return 0;
-  while (pa_stream_get_state(a->stream) != PA_STREAM_READY) {
-    if (!device_alive(a) || now() > give_up || atomic_load(&a->quit))
-      return 0;
-    turn(a, 10);
-  }
-  return 1;
-}
-
-static void stream_drop(lf_audio *a) {
-  pa_stream_disconnect(a->stream);
-  pa_stream_unref(a->stream);
-  a->stream = NULL;
-}
-
-static void device_open(lf_audio *a) {
-  double give_up = now() + STALL_SECONDS;
-  pa_channel_map map;
-  uint64_t mask = 0;
-
-  a->loop = pa_mainloop_new();
-  if (a->loop)
-    a->context = pa_context_new(pa_mainloop_get_api(a->loop), "lazyfin");
-  if (!a->context || pa_context_connect(a->context, NULL, PA_CONTEXT_NOFLAGS, NULL) < 0)
-    goto fail;
-  while (pa_context_get_state(a->context) != PA_CONTEXT_READY) {
-    if (!device_alive(a) || now() > give_up || atomic_load(&a->quit))
-      goto fail;
-    turn(a, 10);
-  }
-  /* A silent stream that is never started, to learn the sink's speakers.
-   * Without an answer we play stereo. */
-  pa_channel_map_init_stereo(&map);
-  if (stream_connect(a, &map, PA_STREAM_FIX_CHANNELS | PA_STREAM_START_CORKED, now() + PROBE_SECONDS))
-    mask = surround_mask(pa_stream_get_channel_map(a->stream));
-  if (a->stream)
-    stream_drop(a);
-  if (!device_alive(a) || atomic_load(&a->quit))
-    goto fail;
-  give_up = now() + STALL_SECONDS;
-  if (mask) {
-    set_layout(a, mask);
-    int c = 0;
-    for (size_t i = 0; i < POSITIONS; i++)
-      if (mask & positions[i].av)
-        map.map[c++] = positions[i].pa;
-    map.channels = (uint8_t)c;
-  }
-  a->corked = atomic_load(&a->paused);
-  /* Not PA_STREAM_ADJUST_LATENCY: with it, PipeWire 1.6 takes data at 0.6 of
-   * the rate after a cork, until the next flush. */
-  if (!stream_connect(a, &map,
-                      PA_STREAM_INTERPOLATE_TIMING |
-                          PA_STREAM_AUTO_TIMING_UPDATE | (a->corked ? PA_STREAM_START_CORKED : 0),
-                      give_up))
-    goto fail;
-  return;
-fail:
-  device_fail(a);
-}
-
-/* Let a request run; nobody waits for its result. */
-static void forget(pa_operation *op) {
-  if (op)
-    pa_operation_unref(op);
-}
-
-static void output_cork(lf_audio *a, int cork) {
-  if (cork == a->corked)
-    return;
-  a->corked = cork;
-  if (a->stream) {
-    forget(pa_stream_cork(a->stream, cork, NULL, NULL));
-  } else if (cork) {
-    a->null_left = fmax(a->null_end - now(), 0);
-  } else {
-    a->null_end = now() + a->null_left;
-  }
-}
-
-static void output_flush(lf_audio *a) {
-  drain_cancel(a);
-  if (a->stream) {
-    forget(pa_stream_flush(a->stream, NULL, NULL));
-    forget(pa_stream_update_timing_info(a->stream, NULL, NULL));
-  }
-  a->null_end = now();
-  a->null_left = 0;
-}
-
-/* Frames the device will take now. */
-static size_t output_room(lf_audio *a) {
-  if (a->null_output) {
-    double queued = fmax(a->null_end - now(), 0);
-    return queued < BUFFER_SECONDS ? (size_t)((BUFFER_SECONDS - queued) * RATE) : 0;
-  }
-  size_t bytes = a->stream ? pa_stream_writable_size(a->stream) : 0;
-  return bytes == (size_t)-1 ? 0 : bytes / a->frame_bytes;
-}
-
-/* Seconds until the last written sample is heard; < 0: not known yet. */
-static double output_latency(lf_audio *a) {
-  pa_usec_t usec;
-  int negative;
-  if (a->null_output)
-    return a->corked ? a->null_left : fmax(a->null_end - now(), 0);
-  if (!a->stream || pa_stream_get_latency(a->stream, &usec, &negative) < 0)
-    return -1;
-  return negative ? 0 : (double)usec / 1e6;
+  if (channels == 4)
+    av_channel_layout_from_mask(&a->layout, AV_CH_LAYOUT_QUAD);
+  else if (channels == 5)
+    av_channel_layout_from_mask(&a->layout, AV_CH_LAYOUT_QUAD | AV_CH_LOW_FREQUENCY);
+  else
+    av_channel_layout_default(&a->layout, channels);
+  a->channels = channels;
+  a->frame_bytes = (size_t)channels * sizeof(float);
 }
 
 /* ---- Pipeline ----------------------------------------------------------- */
@@ -315,10 +113,10 @@ static void reset(lf_audio *a, unsigned serial) {
   swr_free(&a->swr);
   a->in_rate = 0;
   graph_free(a);
-  output_flush(a);
   a->pending_len = a->pending_at = 0;
   a->in_end = a->media_end = NAN;
   a->skip_until = 0;
+  a->unclocked = 0;
   a->have_output = a->draining = 0;
   atomic_store(&a->drained, -1);
   if (a->holding)
@@ -386,6 +184,7 @@ done:
 /* Take what atempo has ready. */
 static void graph_drain(lf_audio *a) {
   while (av_buffersink_get_frame(a->sink, a->filtered) >= 0) {
+    a->out_speed = a->graph_speed;
     append(a, (const float *)a->filtered->data[0], (size_t)a->filtered->nb_samples);
     a->media_end += a->filtered->nb_samples / (double)RATE * a->graph_speed;
     av_frame_unref(a->filtered);
@@ -402,6 +201,7 @@ static void stretch(lf_audio *a, const float *samples, size_t frames, double end
   }
   if (speed == 1 || !a->graph) {
     graph_free(a);
+    a->out_speed = 1;
     append(a, samples, frames);
     a->media_end = end;
     return;
@@ -523,7 +323,6 @@ static void consume(lf_audio *a, lf_item *item) {
     stream_open(a, item);
     break;
   case LF_ITEM_PACKET:
-    drain_cancel(a);
     a->draining = 0;
     atomic_store(&a->drained, -1);
     if (!atomic_load(&a->failed))
@@ -542,169 +341,74 @@ static void consume(lf_audio *a, lf_item *item) {
   lf_item_free(item);
 }
 
-/* Without output, keep the queue about a second ahead of the picture. */
+static void set_failed(lf_audio *a) {
+  atomic_store(&a->failed, a->decoder_failed || atomic_load(&a->lost));
+}
+
+/* Without output, keep the queue about a second ahead of the picture. After a
+ * seek or a failed decoder the clock may not be set yet; give the video side or
+ * the engine a second to do it before discarding unpaced. */
 static int due(lf_audio *a, const lf_item *item) {
   if (!atomic_load(&a->failed) || item->kind != LF_ITEM_PACKET ||
       item->pkt->pts == AV_NOPTS_VALUE)
     return 1;
   double t = lf_clock_get(a->clock, a->serial);
-  return isnan(t) || item->pkt->pts * av_q2d(item->time_base) < t + 1;
+  if (!isnan(t))
+    return item->pkt->pts * av_q2d(item->time_base) < t + 1;
+  if (!a->unclocked)
+    a->unclocked = now() + 1;
+  return now() > a->unclocked;
 }
 
-static void feed(lf_audio *a) {
+/* Consume at most one item, waiting at most ms for it. LF_ERR_STOPPED: the
+ * queue was aborted. 1: something may have changed. 0: nothing yet. */
+static int feed(lf_audio *a, int ms) {
   if (!a->holding) {
-    int r = lf_queue_pop(a->in, &a->held, 5);
-    if (r == LF_ERR_STOPPED)
-      nap(5);
+    int r = lf_queue_pop(a->in, &a->held, ms);
     if (r != 1)
-      return;
+      return r;
     a->holding = 1;
   }
   if (a->held.serial != a->serial) {
+    a->holding = 0;
     if (a->held.serial != lf_queue_serial(a->in)) { /* stale */
       lf_item_free(&a->held);
-      a->holding = 0;
-      return;
+      return 1;
     }
-    lf_item item = a->held;
-    a->holding = 0;
-    reset(a, item.serial);
-    a->held = item;
+    reset(a, a->held.serial);
     a->holding = 1;
   }
   if (!due(a, &a->held)) {
-    nap(5);
-    return;
+    nap(ms);
+    return 0;
   }
   a->holding = 0;
   consume(a, &a->held);
-}
-
-/* Write what the device takes and set the clock from it. */
-static void play(lf_audio *a) {
-  size_t n = output_room(a);
-  if (n > a->pending_len)
-    n = a->pending_len;
-  if (!n) {
-    if (!a->pending_len || a->corked || a->null_output)
-      a->stalled_since = 0;
-    else if (!a->stalled_since)
-      a->stalled_since = now();
-    else if (now() - a->stalled_since > STALL_SECONDS)
-      device_fail(a);
-    return;
-  }
-  a->stalled_since = 0;
-  double speed = atomic_load(&a->speed);
-  float *from = a->pending + a->channels * a->pending_at;
-  double gain = atomic_load(&a->muted) ? 0 : pow(atomic_load(&a->volume) / 100.0, 3);
-  for (size_t i = 0; i < a->channels * n; i++)
-    from[i] = (float)fmax(-1, fmin(1, from[i] * gain));
-  if (a->null_output) {
-    a->null_end = fmax(a->null_end, now()) + n / (double)RATE;
-  } else if (pa_stream_write(a->stream, from, n * a->frame_bytes, NULL, 0, PA_SEEK_RELATIVE) < 0) {
-    device_fail(a);
-    return;
-  }
-  a->pending_at += n;
-  a->pending_len -= n;
-  double latency = output_latency(a);
-  if (latency >= 0)
-    lf_clock_set(a->clock, a->serial,
-                 a->media_end - (a->pending_len / (double)RATE + latency) * speed,
-                 speed, latency + 0.1);
-}
-
-/* Has all that was written been heard? */
-static int heard(lf_audio *a) {
-  if (atomic_load(&a->failed) || !a->have_output)
-    return 1;
-  if (a->null_output)
-    return output_latency(a) <= 0.005;
-  if (!a->drain) /* also starts a stream too short to fill its prebuffer */
-    a->drain = pa_stream_drain(a->stream, NULL, NULL);
-  if (a->drain && pa_operation_get_state(a->drain) == PA_OPERATION_RUNNING)
-    return 0;
-  drain_cancel(a);
+  set_failed(a);
+  if (atomic_load(&a->failed))
+    a->pending_len = a->pending_at = 0;
   return 1;
-}
-
-/* EOF was reached and everything is written. */
-static void settle(lf_audio *a) {
-  if (!heard(a))
-    return;
-  a->draining = 0;
-  atomic_store(&a->drained, a->serial);
-  /* Nothing more to hear: the rest of the picture runs on its own. */
-  if (!atomic_load(&a->failed))
-    lf_clock_set(a->clock, a->serial, a->have_output ? a->media_end : a->skip_until,
-                 atomic_load(&a->speed), INFINITY);
-}
-
-static void *run(void *arg) {
-  lf_audio *a = arg;
-  if (!a->null_output)
-    device_open(a);
-  while (!atomic_load(&a->quit)) {
-    unsigned serial = lf_queue_serial(a->in);
-    if (serial != a->serial)
-      reset(a, serial);
-    atomic_store(&a->failed, a->device_failed || a->decoder_failed);
-    output_cork(a, atomic_load(&a->paused));
-    if (a->loop) {
-      turn(a, 0);
-      if (!device_alive(a))
-        device_fail(a);
-    }
-    if (a->corked && !atomic_load(&a->failed)) {
-      /* Still open the decoder, so that failure is known while paused. */
-      if (!a->codec && !a->pending_len)
-        feed(a);
-      else
-        nap(5);
-      continue;
-    }
-    if (a->pending_len) {
-      play(a);
-      nap(5);
-    } else if (a->draining) {
-      settle(a);
-      if (a->draining)
-        nap(5);
-      else
-        feed(a);
-    } else {
-      feed(a);
-    }
-  }
-  if (a->holding)
-    lf_item_free(&a->held);
-  stream_close(a);
-  device_close(a);
-  return NULL;
 }
 
 /* ---- Interface ---------------------------------------------------------- */
 
-lf_audio *lf_audio_open(lf_queue *in, lf_clock *clock, int null_output) {
+lf_audio *lf_audio_open(lf_queue *in, lf_clock *clock) {
   lf_audio *a = calloc(1, sizeof *a);
   if (!a)
     return NULL;
   a->in = in;
   a->clock = clock;
-  a->null_output = null_output;
   a->volume = 100;
-  set_layout(a, AV_CH_LAYOUT_STEREO);
+  set_layout(a, 2);
   a->speed = 1;
+  a->out_speed = 1;
   a->drained = -1;
   a->in_end = a->media_end = NAN;
   a->serial = lf_queue_serial(in);
   a->frame = av_frame_alloc();
   a->filtered = av_frame_alloc();
-  if (!a->frame || !a->filtered || pthread_create(&a->thread, NULL, run, a) != 0) {
-    av_frame_free(&a->frame);
-    av_frame_free(&a->filtered);
-    free(a);
+  if (!a->frame || !a->filtered) {
+    lf_audio_close(a);
     return NULL;
   }
   return a;
@@ -713,13 +417,97 @@ lf_audio *lf_audio_open(lf_queue *in, lf_clock *clock, int null_output) {
 void lf_audio_close(lf_audio *a) {
   if (!a)
     return;
-  atomic_store(&a->quit, 1);
-  pthread_join(a->thread, NULL);
+  if (a->holding)
+    lf_item_free(&a->held);
+  stream_close(a);
   av_frame_free(&a->frame);
   av_frame_free(&a->filtered);
   av_channel_layout_uninit(&a->layout);
   free(a->pending);
   free(a);
+}
+
+int lf_audio_read(lf_audio *a, float *out, int max_frames, int channels,
+                  lf_pcm *chunk, int timeout_ms) {
+  *chunk = (lf_pcm){0};
+  if (channels < 1 || channels > MAX_CHANNELS)
+    return LF_ERR_ARGUMENT;
+  if (channels != a->channels) {
+    /* What was made for the old layout is dropped. */
+    free(a->pending);
+    a->pending = NULL;
+    a->pending_size = a->pending_at = a->pending_len = 0;
+    swr_free(&a->swr);
+    graph_free(a);
+    set_layout(a, channels);
+  }
+
+  double give_up = now() + timeout_ms / 1000.0;
+  int result = LF_OK;
+  for (;;) {
+    unsigned serial = lf_queue_serial(a->in);
+    if (serial != a->serial)
+      reset(a, serial);
+    set_failed(a);
+    if (atomic_load(&a->failed))
+      a->pending_len = a->pending_at = 0;
+    if (a->pending_len)
+      break;
+    double left = give_up - now();
+    /* Short waits, so that a seek is noticed. */
+    int r = feed(a, left > 0.005 ? 5 : left > 0 ? (int)(left * 1000) : 0);
+    if (r == LF_ERR_STOPPED) {
+      result = LF_ERR_STOPPED;
+      break;
+    }
+    /* Discarding is cheap: take all that is due, however short the wait, or a
+     * caller that reads rarely lets the queue fill and stall the demuxer. */
+    if (a->pending_len || (now() >= give_up && !(r == 1 && atomic_load(&a->failed))))
+      break;
+  }
+
+  size_t n = max_frames > 0 ? (size_t)max_frames : 0;
+  if (n > a->pending_len)
+    n = a->pending_len;
+  if (n) {
+    memcpy(out, a->pending + a->channels * a->pending_at, n * a->frame_bytes);
+    a->pending_at += n;
+    a->pending_len -= n;
+  }
+
+  chunk->serial = a->serial;
+  chunk->paused = atomic_load(&a->paused);
+  chunk->volume = atomic_load(&a->volume);
+  chunk->muted = atomic_load(&a->muted);
+  chunk->frames = (int)n;
+  chunk->eof = a->draining && !a->pending_len;
+  chunk->speed = a->have_output ? a->out_speed : atomic_load(&a->speed);
+  chunk->end = a->have_output
+                   ? a->media_end - a->pending_len / (double)RATE * a->out_speed
+                   : a->skip_until;
+  return result;
+}
+
+void lf_audio_heard(lf_audio *a, unsigned serial, double pts, double speed,
+                    double horizon) {
+  if (atomic_load(&a->failed) || serial != a->serial || serial != lf_queue_serial(a->in))
+    return;
+  lf_clock_set(a->clock, serial, pts, speed, horizon);
+}
+
+void lf_audio_set_drained(lf_audio *a, unsigned serial) {
+  if (!a->draining || serial != a->serial || serial != lf_queue_serial(a->in))
+    return;
+  atomic_store(&a->drained, serial);
+  /* Nothing more to hear: the rest of the picture runs on its own. */
+  if (!atomic_load(&a->failed))
+    lf_clock_set(a->clock, serial, a->have_output ? a->media_end : a->skip_until,
+                 atomic_load(&a->speed), INFINITY);
+}
+
+void lf_audio_set_lost(lf_audio *a) {
+  atomic_store(&a->lost, 1);
+  atomic_store(&a->failed, 1);
 }
 
 void lf_audio_set_paused(lf_audio *a, int paused) {

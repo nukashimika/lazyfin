@@ -1,5 +1,5 @@
 /* Headless tests of the engine's C API: harness CASE FIXTURE_DIR, or harness fetch URL HEADER. Built and run by run.py.
- * Audio always goes to the engine's null output, so this never makes a sound. */
+ * The engine has no sound output of its own; a thread here pulls its PCM and discards it at playback pace. */
 #include "lazyfin_engine.h"
 
 #include <dirent.h>
@@ -50,9 +50,45 @@ static lf_config config(const char *url) {
   c.volume = 100;
   c.video_width = 320;
   c.video_height = 180;
-  c.null_audio = 1;
   c.subtitle_track = -1;
   return c;
+}
+
+/* The caller's side of lf_pcm_*, as Playback.Audio does it, into a queue that
+ * empties in real time. One engine at a time; ends once the engine has. */
+static pthread_t listener;
+
+static void *listen_to(void *e) {
+  static float samples[4800 * 2];
+  double queued = 0, at = now();
+  unsigned serial = 0, drained = 0;
+  int paused = 1, started = 0, said = 0;
+  for (;;) {
+    double t = now(), before;
+    before = queued;
+    if (!paused)
+      queued = fmax(0, queued - (t - at));
+    at = t;
+    int room = (int)((0.2 - queued) * LF_PCM_RATE);
+    lf_pcm p;
+    if (lf_pcm_read(e, samples, room > 4800 ? 4800 : room, 2, &p, 10) != LF_OK)
+      return NULL;
+    int fresh = !started || p.serial != serial;
+    int taken = !fresh && queued < before;
+    if (fresh)
+      queued = 0;
+    started = 1;
+    serial = p.serial;
+    paused = p.paused;
+    queued += p.frames / (double)LF_PCM_RATE;
+    if (taken && !paused)
+      lf_pcm_heard(e, serial, p.end - queued * p.speed, p.speed, queued + 0.1);
+    if (p.eof && !paused && queued <= 0 && !(said && drained == serial)) {
+      lf_pcm_drained(e, serial);
+      said = 1, drained = serial;
+    }
+    usleep(5000);
+  }
 }
 
 static lf_engine *open_config(const lf_config *c) {
@@ -61,6 +97,7 @@ static lf_engine *open_config(const lf_config *c) {
   lf_engine *e = lf_open(c, &error);
   CHECK(e, "lf_open failed with %d", error);
   CHECK(now() - t < 0.5, "lf_open blocked for %.2f s", now() - t);
+  CHECK(!pthread_create(&listener, NULL, listen_to, e), "no thread");
   return e;
 }
 
@@ -78,6 +115,8 @@ static lf_status status(lf_engine *e) {
 
 static void close_quickly(lf_engine *e) {
   double t = now();
+  lf_stop(e);
+  pthread_join(listener, NULL);
   lf_close(e);
   CHECK(now() - t < 2, "lf_close took %.2f s", now() - t);
 }
@@ -380,43 +419,6 @@ static void fetch(const char *url, const char *header) {
   close_quickly(e);
 }
 
-/* Seconds of media against seconds of real time, over `seconds`. */
-static void rate_over(lf_engine *e, const char *label, double seconds) {
-  double from = status(e).position, at = now();
-  pulled p = pull(e, seconds);
-  double ratio = (status(e).position - from) / (now() - at);
-  fprintf(report, "%s: position %.2f, %.2f s of media per second, %.0f different pictures per second\n", label,
-          status(e).position, ratio, p.distinct / p.seconds);
-}
-
-/* A real sound server, for device.py only: it has named a null sink in the environment. Starts paused and
- * waits for a line on stdin, so that the caller can check where the sound goes first. */
-static void device(void) {
-  lf_config c = config(path("clip.mkv"));
-  c.null_audio = 0;
-  c.paused = 1;
-  c.video_width = 1280;
-  c.video_height = 720;
-  lf_engine *e = open_config(&c);
-  pull(e, 1);
-  fprintf(report, "ready\n");
-  char line[16];
-  CHECK(fgets(line, sizeof line, stdin), "not told to go");
-  CHECK(!status(e).audio_failed, "no sound output");
-  lf_set_paused(e, 0);
-  pull(e, 1);
-  rate_over(e, "playing", 4);
-  lf_set_paused(e, 1);
-  pull(e, 3);
-  lf_set_paused(e, 0);
-  rate_over(e, "after pause, first 2 s", 2);
-  rate_over(e, "after pause, next 6 s", 6);
-  lf_seek(e, 10, 1);
-  pull(e, 1);
-  rate_over(e, "after seek", 4);
-  close_quickly(e);
-}
-
 /* Every control from another thread while pictures are pulled; for the sanitizers. */
 static void concurrent(void) {
   lf_engine *e = open_file("tracks.mkv");
@@ -465,7 +467,6 @@ static void run(const char *name) {
   else if (IS("cover-art")) cover();
   else if (IS("tracks")) tracks();
   else if (IS("seek")) seek();
-  else if (IS("device")) device();
   else if (IS("estimated-duration")) finish("estimated.mp3", 0, 0);
   else if (IS("stop")) stop();
   else if (IS("wake")) wake();

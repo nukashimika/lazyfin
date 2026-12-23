@@ -1,8 +1,8 @@
 {- | Plays through the native engine (cbits/lazyfin_engine.h).
 
 One control thread owns the engine: it serves commands, polls the status and
-delivers every event. One picture thread pulls frames. 'playerCommand' only
-queues, so nothing here can block the UI.
+delivers every event. One picture thread pulls frames and 'runAudio' pulls
+sound. 'playerCommand' only queues, so nothing here can block the UI.
 -}
 module Playback.Native
   ( NativeConfig (..),
@@ -33,6 +33,7 @@ import Data.Text.Encoding (decodeUtf8Lenient, encodeUtf8)
 import Foreign hiding (void)
 import Foreign.C.Types
 import Jellyfin.Http (stripApiKey)
+import Playback.Audio
 import Playback.Protocol (chapterAt, chapterTarget)
 import System.Timeout (timeout)
 
@@ -43,7 +44,9 @@ data NativeConfig = NativeConfig
     sink :: Maybe Sink,
     hardwareDecode :: Bool,
     -- | Tests: no sound server.
-    nullAudio :: Bool
+    nullAudio :: Bool,
+    -- | 'runAudio'; tests watch what it is given.
+    runSound :: AudioOutput -> Double -> PcmSource -> IO ()
   }
 
 data Sink = Sink
@@ -53,7 +56,7 @@ data Sink = Sink
   }
 
 defaultNativeConfig :: NativeConfig
-defaultNativeConfig = NativeConfig Nothing True False
+defaultNativeConfig = NativeConfig Nothing True False runAudio
 
 data Phase = Opening | Playing | Over EndReason
   deriving stock (Eq, Show)
@@ -66,7 +69,8 @@ data Snapshot = Snapshot
     snapSpeed :: Double,
     snapVolume :: Int, -- ^ kept while muted
     snapMuted :: Bool,
-    snapTracksRevision :: Word
+    snapTracksRevision :: Word,
+    snapNoDevice :: Bool -- ^ the sound output failed
   }
   deriving stock (Eq, Show)
 
@@ -85,6 +89,7 @@ data Engine = Engine
     engineSelect :: TrackKind -> Int -> IO (), -- ^ 0: none
     engineResize :: Int -> Int -> IO (),
     engineNext :: IO Picture, -- ^ waits briefly
+    engineSound :: IO (), -- ^ plays the sound; returns when playback is over
     engineStop :: IO (),
     engineClose :: IO ()
   }
@@ -111,9 +116,16 @@ startEngine output open req emit = do
         bracket open (mapM_ engineClose) $ \case
           Nothing -> finish (Failed "Playback could not start")
           Just engine -> do
-            reason <- withPictures engine (control engine req emit queue)
+            reason <- withSound engine (withPictures engine (control engine req emit queue))
             -- Before closing, which may wait on the network.
             finish reason
+      -- A sound server may hang for good, so the wait is bounded; the engine is
+      -- inert to a thread left behind.
+      withSound engine act =
+        bracket
+          (async (engineSound engine))
+          (timeout 1000000 . waitCatch)
+          (const act)
       -- The picture thread is gone before the engine is closed, and the picture
       -- with it, however playback ends.
       withPictures engine act = case output of
@@ -141,9 +153,9 @@ pictures engine sink applied = do
 
 -- | Until playback is over; returns why.
 control :: Engine -> PlayRequest -> (PlayerEvent -> IO ()) -> Chan PlayerCommand -> IO EndReason
-control engine req emit queue = loop Nothing (Nothing, [])
+control engine req emit queue = loop False Nothing (Nothing, [])
   where
-    loop sent cache = do
+    loop noDevice sent cache = do
       command <- timeout 100000 (readChan queue)
       case command of
         Just Quit -> do
@@ -152,15 +164,17 @@ control engine req emit queue = loop Nothing (Nothing, [])
         _ -> do
           forM_ command $ \c -> engineStatus engine >>= \s -> perform c s (snd cache)
           s <- engineStatus engine
+          when (snapNoDevice s /= noDevice) $ emit (AudioMissing (snapNoDevice s))
+          let continue = loop (snapNoDevice s)
           case snapPhase s of
-            Opening -> loop sent cache
+            Opening -> continue sent cache
             Over reason -> final sent cache reason s
             Playing -> do
               cache' <- tracks cache s
               let now = status s (snd cache')
               if fmap coarse sent == Just (coarse now)
-                then loop sent cache'
-                else emit (Status now) >> loop (Just now) cache'
+                then continue sent cache'
+                else emit (Status now) >> continue (Just now) cache'
 
     -- The exact last position, for the resume point. Nothing is said about media
     -- that never played, so a failed load cannot move it.
@@ -235,6 +249,11 @@ foreign import ccall safe "lf_set_volume" lfSetVolume :: Ptr Handle -> CInt -> I
 foreign import ccall safe "lf_set_muted" lfSetMuted :: Ptr Handle -> CInt -> IO ()
 foreign import ccall safe "lf_select_track" lfSelectTrack :: Ptr Handle -> CInt -> CInt -> IO ()
 foreign import ccall safe "lf_set_video_size" lfSetVideoSize :: Ptr Handle -> CInt -> CInt -> IO ()
+foreign import ccall safe "lf_pcm_read"
+  lfPcmRead :: Ptr Handle -> Ptr CFloat -> CInt -> CInt -> Ptr () -> CInt -> IO CInt
+foreign import ccall safe "lf_pcm_heard" lfPcmHeard :: Ptr Handle -> CUInt -> CDouble -> CDouble -> CDouble -> IO ()
+foreign import ccall safe "lf_pcm_drained" lfPcmDrained :: Ptr Handle -> CUInt -> IO ()
+foreign import ccall safe "lf_pcm_lost" lfPcmLost :: Ptr Handle -> IO ()
 foreign import ccall safe "lf_video_next"
   lfVideoNext :: Ptr Handle -> Ptr Word8 -> CSize -> Ptr CInt -> Ptr CInt -> CInt -> IO CInt
 
@@ -270,21 +289,28 @@ openEngine cfg req = do
     #{poke lf_config, video_width} config (int (fst box))
     #{poke lf_config, video_height} config (int (snd box))
     #{poke lf_config, hardware_decode} config (flag (hardwareDecode cfg))
-    #{poke lf_config, null_audio} config (flag (nullAudio cfg))
     #{poke lf_config, audio_track} config (int (fromMaybe 0 (playAudioTrack req)))
     #{poke lf_config, subtitle_track} config (int (fromMaybe (-1) (playSubtitleTrack req)))
     #{poke lf_config, subtitles} config sources
     #{poke lf_config, subtitle_count} config (int (length subtitles))
     alloca $ \err -> lfOpen config err
-  if opened == nullPtr then pure Nothing else Just <$> wrap opened
+  if opened == nullPtr then pure Nothing else Just <$> wrap (runSound cfg output (negate (playAudioDelay req))) opened
+  where
+    output = if nullAudio cfg then NullOutput else SdlOutput
 
-wrap :: Ptr Handle -> IO Engine
-wrap h = do
+wrap :: (PcmSource -> IO ()) -> Ptr Handle -> IO Engine
+wrap play h = do
+  -- Held around every lf_pcm_* call, which also keeps them to one caller.
+  open <- newMVar True
+  noDevice <- newIORef False
   -- Only the picture thread touches this.
   buffer <- newIORef Nothing
   pure
     Engine
-      { engineStatus = allocaBytes #{size lf_status} $ \p -> lfGetStatus h p >> peekStatus p,
+      { engineStatus = do
+          s <- allocaBytes #{size lf_status} $ \p -> lfGetStatus h p >> peekStatus p
+          lost <- readIORef noDevice
+          pure s {snapNoDevice = lost},
         engineTracks = allocaBytes (maxTracks * #{size lf_track}) $ \p -> do
           n <- lfTracks h p (fromIntegral maxTracks)
           forM [0 .. min maxTracks (fromIntegral n) - 1] $ \i ->
@@ -299,8 +325,11 @@ wrap h = do
         engineMute = lfSetMuted h . fromIntegral . fromEnum,
         engineSelect = \kind i ->
           lfSelectTrack h (if kind == AudioTrack then #{const LF_AUDIO} else #{const LF_SUBTITLE}) (fromIntegral i),
-        engineResize = \w height -> do
-          let size = w * height * 3
+        engineResize = \boxW boxH -> do
+          -- Pictures are at least 2 px a side, however small the window.
+          let w = max 2 boxW
+              height = max 2 boxH
+              size = w * height * 3
           memory <- mallocForeignPtrBytes size
           writeIORef buffer (Just (memory, size))
           lfSetVideoSize h (fromIntegral w) (fromIntegral height),
@@ -316,12 +345,48 @@ wrap h = do
                   -- Copied: the buffer is reused for the next picture.
                   Picture . Poster w height <$> BS.packCStringLen (castPtr rgb, w * height * 3)
                 else pure (if got == 0 then NoPicture else NoMore),
+        engineSound = do
+          let source = pcmSource open h
+          play source {pcmLost = writeIORef noDevice True >> pcmLost source},
         engineStop = lfStop h,
-        engineClose = lfClose h
+        engineClose = modifyMVar_ open (\_ -> pure False) >> lfClose h
       }
   where
     maxTracks = 64
     maxChapters = 512
+
+-- | The engine's sound, inert once it is closed.
+pcmSource :: MVar Bool -> Ptr Handle -> PcmSource
+pcmSource open h =
+  PcmSource
+    { pcmRead = \channels wanted -> whileOpen Nothing $
+        allocaArray (max 1 (wanted * channels)) $ \samples -> allocaBytes #{size lf_pcm} $ \chunk -> do
+          result <- lfPcmRead h samples (fromIntegral wanted) (fromIntegral channels) chunk 10
+          if result /= #{const LF_OK}
+            then pure Nothing
+            else do
+              pcm <- peekPcm chunk
+              frames <- #{peek lf_pcm, frames} chunk :: IO CInt
+              bytes <- BS.packCStringLen (castPtr samples, fromIntegral frames * channels * sizeOf (0 :: CFloat))
+              pure (Just (pcm, bytes)),
+      pcmHeard = \serial pts speed horizon ->
+        whileOpen () $ lfPcmHeard h (fromIntegral serial) (realToFrac pts) (realToFrac speed) (realToFrac horizon),
+      pcmDrained = whileOpen () . lfPcmDrained h . fromIntegral,
+      pcmLost = whileOpen () (lfPcmLost h)
+    }
+  where
+    whileOpen closed act = withMVar open $ \yes -> if yes then act else pure closed
+
+peekPcm :: Ptr () -> IO Pcm
+peekPcm p = do
+  serial <- #{peek lf_pcm, serial} p :: IO CUInt
+  paused <- #{peek lf_pcm, paused} p :: IO CInt
+  volume <- #{peek lf_pcm, volume} p :: IO CInt
+  muted <- #{peek lf_pcm, muted} p :: IO CInt
+  eof <- #{peek lf_pcm, eof} p :: IO CInt
+  speed <- #{peek lf_pcm, speed} p :: IO CDouble
+  end <- #{peek lf_pcm, end} p :: IO CDouble
+  pure (Pcm (fromIntegral serial) (paused /= 0) (fromIntegral volume) (muted /= 0) (eof /= 0) (realToFrac speed) (realToFrac end))
 
 peekStatus :: Ptr () -> IO Snapshot
 peekStatus p = do
@@ -351,7 +416,8 @@ peekStatus p = do
         snapSpeed = realToFrac speed,
         snapVolume = fromIntegral volume,
         snapMuted = muted /= 0,
-        snapTracksRevision = fromIntegral revision
+        snapTracksRevision = fromIntegral revision,
+        snapNoDevice = False
       }
 
 peekTrack :: Ptr () -> IO Track

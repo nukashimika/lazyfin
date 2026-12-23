@@ -28,14 +28,16 @@ data MpvState = MpvState
     -- | mpv keeps the volume while muted; the status shows 0 then.
     volume :: Int,
     muted :: Bool,
-    chapters :: [Chapter]
+    chapters :: [Chapter],
+    -- | mpv fell back to its null output.
+    noDevice :: Bool
   }
   deriving stock (Eq, Show)
 
 -- | Position starts at the resume point, so a failed load never reports 0.
 initialState :: PlayRequest -> MpvState
 initialState r =
-  MpvState False start Nothing 100 False (playChapters r)
+  MpvState False start Nothing 100 False (playChapters r) False
   where
     start =
       PlayerStatus (playStart r) Nothing False [] (playSpeed r) 100 (chapterAt (playChapters r) (playStart r))
@@ -93,6 +95,7 @@ step v s = derive (fromMaybe s (parseMaybe (withObject "mpv" message) v))
       "speed" -> with (\x -> st0 {statusSpeed = x}) <$> parseJSON d
       "volume" -> (\x -> s {volume = round (x :: Double)}) <$> parseJSON d
       "mute" -> (\x -> s {muted = x}) <$> parseJSON d
+      "current-ao" -> (\x -> s {noDevice = x == ("null" :: Text)}) <$> parseJSON d
       "track-list" -> with (\xs -> st0 {statusTracks = mapMaybe (parseMaybe track) xs}) <$> parseJSON d
       _ -> pure s
     with :: (a -> PlayerStatus) -> a -> MpvState
@@ -140,7 +143,7 @@ str = String
 setupCommands :: PlayRequest -> [Value]
 setupCommands r =
   [ cmd [str "observe_property", toJSON (i :: Int), str name]
-    | (i, name) <- zip [1 ..] ["time-pos", "duration", "pause", "track-list", "speed", "volume", "mute"]
+    | (i, name) <- zip [1 ..] ["time-pos", "duration", "pause", "track-list", "speed", "volume", "mute", "current-ao"]
   ]
     <> [ set "http-header-fields" (toJSON [reveal (playAuthHeader r)]),
          set "force-media-title" (str (playTitle r))

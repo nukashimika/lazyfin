@@ -31,11 +31,14 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N20 | As a user, I want to hear the file | audio | 5 | Review | AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); the system default device is used; `PULSE_SINK` selects another (test: two capture sinks, sound arrives only on the named one; a wrong name plays elsewhere without error, so the test checks the sink) |
+| N20 | As a user, I want to hear the file | audio | 5 | Doing | AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); output goes to the system default device only (stakeholder decision; choosing a device is not required) |
 | N21 | As a user, I want sound and picture in step | audio | 8 | Doing | `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms |
 | N22 | As a user, I want music without a video surface | audio | 1 | Review | `playAudioOnly` draws nothing, including embedded cover art; song duration and end are reported; queue advances |
 | N23 | As a user, I want playback to survive the sound device | audio | 3 | Review | No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays |
 | N24 | As a user with surround speakers, I want every channel on its own speaker | audio | 3p | Review | A 5.1 file on a 5.1 sink puts each channel on its speaker; stereo and AUX sinks get a downmix (`test/engine/multichannel.py`); required before N50 |
+| N25 | As a user whose sound arrives late, I want to set an audio delay | tui, audio | 2p | Review | Settings > Playback > Audio delay, positive delays the sound (as in mpv and VLC), -500 to 200 ms in 50 ms steps, saved, applies from the next playback, honoured by both engines with the same sign. Not seen on screen, not heard on a device |
+| N26 | As a user with no audio device, I want to be told | tui, audio | 3p | Review | Banner shown from the engine reporting no sound until it clears or playback ends. Known limits: no retry until the next playback; a dummy-only sound server and a native device lost mid-playback are not detected; nothing checked while idle; not shown in the `--window` window. Not seen on screen, not tried with a real missing device |
+| N27 | As a user whose sound device goes away, I want sound to come back without restarting playback | audio | 5p | Todo | Both a device lost mid-playback and none at start are detected (N26 banner shown); when a default device is available again, sound resumes in the current playback, in sync, and the banner clears; playback never hangs meanwhile. Tested on private null sinks, never the real sound card |
 
 ## Sprint 3: controls, state and TUI
 
@@ -47,7 +50,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N33 | As a user, I want chapters | tui | 2p | Review | Keys and list work with server chapters; without them the keys step through the file's own; stepping back more than 3 s into a chapter returns to its start |
 | N34 | As a user, I want the native player behind every existing control | tui | 5p | Review | Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf` |
 | N35 | As a user, I want `--demo` to resume and seek | jellyfin, graphics | 3 | Todo | Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s |
-| N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Review | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, arrows seek, `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens |
+| N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Review | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, arrows seek (up/down included, today only left/right), `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens. A window under 2 px must not freeze the video (fixed per `graphics`, MSG-0072, unreviewed) |
 
 ## Sprint 4: Jellyfin streaming
 
@@ -85,18 +88,25 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N63 | Packaging and docs | devops | 1p | Todo | README lists build and run dependencies and drops mpv settings; limitations updated; FFmpeg and libass licence obligations noted |
 | N50 | As a user, I no longer need mpv installed | devops | 3p | Todo | `Playback.Mpv`, `Playback.Protocol`, `LAZYFIN_MPV_ARGS` and mpv-based tests removed; no playback process is spawned; clean build and demo on a PATH without mpv |
 
-## SDL migration (stakeholder directive)
+## SDL migration (stakeholder directives)
 
-Feature work is frozen until this is Done. Plan: `MIGRATION_PLAN.md`; SDL2 only, the rest of `cbits/` is out of scope.
+N64 (SDL2 binding, plan `MIGRATION_PLAN.md`) is superseded by N65: window and sound go to `sdl3-hs`.
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
 | N64 | As a developer, I want `--window` written against the Haskell `sdl2` library instead of our C, so that the project has no SDL code of its own in C | graphics | 5p | Done | Reviewer `qa`. `scripts/ci.sh` passes; on a virtual display: open, picture, resize, pause, seek, fullscreen and back, `q`, close button and SIGTERM work, with a stopped report sent; an unopenable display ends in `Failed`; no `SDL_` call, `SDL.h` or pkg-config `sdl2` remains in the repository's code |
+| N65 | As a developer, I want window and sound output on `sdl3-hs` | graphics, audio, devops | 8p | Doing | Reviewer `qa`. Window and sound through `vendor/sdl3-hs`; `scripts/ci.sh` passes; N36 window list rerun; sync check (N21) passes on SDL3, then `libpulse` leaves the build; no test can reach the real sound card |
+
+**Evidence after the SDL3 move (uncommitted, unreviewed).** `-Werror` build, 145 examples, 0 failures (`tui`, MSG-0077).
+`audio`: `device.py` 12/12, `multichannel.py` 4/4, `audio_test.py` passed on private null sinks (MSG-0076).
+`graphics`: window rig on a virtual display, SDL dummy audio; tiny-window freeze fixed (MSG-0072). No full
+`scripts/ci.sh`, end-to-end or sync run on SDL3 is recorded; `libpulse` is still linked. The N21 pass on libpulse does
+not carry over. Nothing was heard on real hardware.
 
 ## Scope rulings (Scrum Master)
 
 - `--window` stays: it is the only video path without Kitty graphics (N36).
-- `LAZYFIN_MPV_ARGS` goes with mpv; choosing an audio device stays possible (N20).
+- `LAZYFIN_MPV_ARGS` goes with mpv. Output is the system default device only (stakeholder decision).
 
 ## Not losses
 

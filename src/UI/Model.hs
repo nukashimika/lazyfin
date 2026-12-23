@@ -80,7 +80,7 @@ data Control = CAudio | CSubtitles | CChapters
   deriving stock (Eq, Show, Enum, Bounded)
 
 data Setting
-  = SAutoplay | SSubtitles | SAudioLanguage | SSubtitleLanguage | SSpeed | SBitrate
+  = SAutoplay | SSubtitles | SAudioLanguage | SSubtitleLanguage | SSpeed | SAudioDelay | SBitrate
   | STheme | SAscii | SSignOut
   deriving stock (Eq, Show)
 
@@ -306,7 +306,7 @@ nowRows active queued at =
 settingRows :: Capabilities -> Maybe Account -> [Row]
 settingRows c account =
   concat
-    [ [Heading "Playback", SettingRow SAutoplay, SettingRow SSpeed]
+    [ [Heading "Playback", SettingRow SAutoplay, SettingRow SSpeed, SettingRow SAudioDelay]
     , [SettingRow SBitrate | canTranscode c]
     , [Gap, Heading "Language", SettingRow SAudioLanguage, SettingRow SSubtitles, SettingRow SSubtitleLanguage]
     , [Gap, Heading "Display", SettingRow STheme, SettingRow SAscii]
@@ -480,6 +480,14 @@ languageName :: Maybe Text -> Text
 languageName code = case lookup code languages of
   Just n -> n
   Nothing -> if isNothing code then "Server default" else fromMaybe "" code
+
+-- | Seconds, as milliseconds.
+delayText :: Double -> Text
+delayText x = tshow (round (x * 1000) :: Int) <> " ms"
+
+-- | Bluetooth and HDMI are usually late by less than half a second.
+audioDelays :: [Double]
+audioDelays = map ((/ 1000) . fromIntegral) [-500, -450 .. 200 :: Int]
 
 bitrates :: [Maybe Int]
 bitrates = Nothing : map (Just . (* 1000000)) [120, 40, 20, 8, 4, 2]

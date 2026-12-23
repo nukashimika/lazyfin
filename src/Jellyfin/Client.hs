@@ -301,6 +301,7 @@ jellyfinBackend dir = do
                 , playSubtitleTrack = planSubtitleTrack p
                 , playSpeed = if itemKind wanted == Channel then 1 else prefSpeed prefs
                 , playAudioOnly = audio
+                , playAudioDelay = prefAudioDelay prefs
                 }
             reporter state status = do
               -- ReportFailed is a Stopped with @Failed@: the server leaves the

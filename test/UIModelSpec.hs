@@ -22,6 +22,9 @@ import qualified Data.Text as T
 
 spec :: Spec
 spec = do
+  it "offers more room to bring the sound forward than to delay it" $
+    (minimum audioDelays, maximum audioDelays) `shouldBe` (-0.5, 0.2)
+
   describe "cursor" $ do
     let view = setRows (homeRows [movie "a"] [] [movie "b"]) 0 (newView 1 PHome "Home" Nothing)
     it "starts on the first selectable row and skips headings" $ do
@@ -93,7 +96,7 @@ spec = do
 
   describe "video view" $ do
     let tv = RemoteSession "s" "TV" "app" "me" Nothing 0 False True
-        film = Playing 1 (movie "a") Nothing Nothing Nothing [] defaultOptions
+        film = Playing 1 (movie "a") Nothing Nothing Nothing [] defaultOptions False
         watching = initialState{screen = Browse, playing = Just film, cinema = True, termSize = (100, 30)}
     it "keys act on the video shown, not on a taken device" $ do
       fmap remoteId (controlled watching{target = Just tv}) `shouldBe` Nothing

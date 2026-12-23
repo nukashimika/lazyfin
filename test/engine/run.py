@@ -51,7 +51,7 @@ def main(args):
                UBSAN_OPTIONS=f"log_path={log}:print_stacktrace=1",
                TSAN_OPTIONS=f"log_path={log}:exitcode=66:suppressions={os.path.join(HERE, 'tsan.supp')}:print_suppressions=0",
                LSAN_OPTIONS=f"suppressions={os.path.join(HERE, 'lsan.supp')}:print_suppressions=0")
-    # Nothing here may reach a real sound server even if null_audio were ignored.
+    # Nothing here may reach a real sound server.
     env["PULSE_SERVER"] = "unix:/nonexistent"
 
     failed = []

@@ -124,8 +124,10 @@ session cfg req emit queue =
         "--ytdl=no", -- would hand the URL to yt-dlp's argv on failure
         "--tls-verify=yes", -- off by default in some builds; the token is in every request
         "--no-resume-playback", -- the server owns the resume position
-        "--save-position-on-quit=no"
+        "--save-position-on-quit=no",
+        "--audio-fallback-to-null=yes" -- no device: play on, and say so
       ]
+        <> ["--audio-delay=" <> show (playAudioDelay req) | playAudioDelay req /= 0]
         -- Music: no window, not even for cover art.
         <> (if playAudioOnly req then ["--vid=no", "--audio-display=no", "--force-window=no"] else [])
         <> extraArgs cfg
@@ -181,6 +183,9 @@ session cfg req emit queue =
               s' = maybe s (`step` s) msg
           when (loaded s' && not (loaded s)) $ mapM_ send (loadedCommands req)
           writeIORef latest s'
+          -- A null output that was asked for is not a missing device.
+          when (noDevice s' /= noDevice s && "--ao=null" `notElem` extraArgs cfg) $
+            emit (AudioMissing (noDevice s'))
           for_ [status s' | loaded s', changed s s'] (emit . Status)
           readLoop h send latest s'
 

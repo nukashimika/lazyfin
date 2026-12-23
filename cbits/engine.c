@@ -549,7 +549,7 @@ lf_engine *lf_open(const lf_config *c, int *error) {
   lf_queue_flush(e->aq, e->serial);
   lf_clock_set_paused(e->clock, e->paused);
   /* NULL: play on without sound. */
-  e->audio = lf_audio_open(e->aq, e->clock, c->null_audio);
+  e->audio = lf_audio_open(e->aq, e->clock);
   if (e->audio) {
     lf_audio_set_paused(e->audio, e->paused);
     lf_audio_set_volume(e->audio, e->volume);
@@ -704,6 +704,82 @@ void lf_set_muted(lf_engine *e, int muted) {
   e->muted = !!muted;
   if (e->audio)
     lf_audio_set_muted(e->audio, e->muted);
+  unlock(e);
+}
+
+/* ---- Sound: the pipeline is audio.c's, the state is ours ---------------- */
+
+static int ended(lf_engine *e) {
+  lock(e);
+  int result = e->state == LF_ENDED;
+  unlock(e);
+  return result;
+}
+
+/* With the lock held. Once sound has failed, or with neither sound nor picture
+ * to drive it, nobody reports what is heard: let the clock run, or the
+ * discarding stops where the clock does and playback never ends. With video the
+ * video side starts a clock that was never set. */
+static void run_unheard(lf_engine *e) {
+  if (e->state != LF_PLAYING || e->seek_pending || lf_sound(e) ||
+      (e->has_video && !e->has_audio))
+    return;
+  double t = lf_clock_get(e->clock, e->serial);
+  if (isnan(t) && !e->has_video)
+    t = e->position;
+  if (!isnan(t))
+    lf_clock_set(e->clock, e->serial, t, e->speed, INFINITY);
+}
+
+int lf_pcm_read(lf_engine *e, float *out, int max_frames, int channels,
+                lf_pcm *chunk, int timeout_ms) {
+  *chunk = (lf_pcm){0};
+  if (channels < 1 || channels > LF_PCM_MAX_CHANNELS)
+    return LF_ERR_ARGUMENT;
+  lock(e);
+  run_unheard(e);
+  unlock(e);
+  if (e->audio) {
+    int result = lf_audio_read(e->audio, out, max_frames, channels, chunk, timeout_ms);
+    return ended(e) ? LF_ERR_STOPPED : result;
+  }
+  /* No pipeline: nothing to hand out, but the caller's loop must not spin. */
+  double deadline = lf_now() + timeout_ms / 1000.0;
+  while (!ended(e) && lf_now() < deadline)
+    pause_briefly();
+  lock(e);
+  chunk->serial = e->serial;
+  chunk->paused = e->paused;
+  chunk->volume = e->volume;
+  chunk->muted = e->muted;
+  chunk->speed = e->speed;
+  int result = e->state == LF_ENDED ? LF_ERR_STOPPED : LF_OK;
+  unlock(e);
+  return result;
+}
+
+void lf_pcm_heard(lf_engine *e, unsigned serial, double pts, double speed,
+                  double horizon) {
+  if (e->audio)
+    lf_audio_heard(e->audio, serial, pts, speed, horizon);
+}
+
+void lf_pcm_drained(lf_engine *e, unsigned serial) {
+  if (!e->audio)
+    return;
+  lf_audio_set_drained(e->audio, serial);
+  lock(e);
+  lf_check_finished(e);
+  unlock(e);
+}
+
+void lf_pcm_lost(lf_engine *e) {
+  if (!e->audio)
+    return;
+  lf_audio_set_lost(e->audio);
+  lock(e);
+  run_unheard(e);
+  news(e);
   unlock(e);
 }
 

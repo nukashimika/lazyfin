@@ -15,3 +15,5 @@
 | R11 | A missing `PULSE_SINK` still accepts writes, so sound can reach the real speakers | medium / medium | tests verify the sink exists; null output for tests | audio | open |
 | R12 | Engine case `play-hevc10` failed once under load (output cut), passed 28 reruns; cause unknown | unknown / medium | `qa` to reproduce under load before the engine becomes default | qa | open: not reproduced in 432 loaded runs; possible cause (in-place fixture rebuilds) fixed, unproven |
 | R13 | N21 FAIL: with a real sound server, native playback runs at about 0.6x after a pause, until a seek (`qa`, `test/engine/device.py`); mpv is unaffected | certain / high | blocks native as default | audio | open |
+| R14 | Engine case `bitmap` failed once ("PGS never appeared while playing"), not reproduced in 50 runs; cause unknown | unknown / low | watch in `ci.sh` | qa | open |
+| R15 | One `cabal test` run had 1 failure; test name lost with the log, passed in later runs; cause unknown | unknown / unknown | keep `ci.sh` logs until read | audio | open |

@@ -17,6 +17,11 @@ flag sanitize
   default:     False
   manual:      True
 
+flag test-driver
+  description: Build lazyfin-playdriver for test/engine; it opens real sound output
+  default:     False
+  manual:      True
+
 common shared
   default-language:   GHC2021
   default-extensions: DerivingStrategies LambdaCase OverloadedStrings TupleSections
@@ -52,7 +57,7 @@ common shared
 library
   import:         shared
   hs-source-dirs: src
-  build-depends:  sdl2 >=2.5.6 && <2.6
+  build-depends:  sdl3
   exposed-modules:
     Core.Queue
     Core.Session
@@ -64,10 +69,12 @@ library
     Jellyfin.Negotiate
     Jellyfin.Remote
     Jellyfin.Wire
+    Playback.Audio
     Playback.Mock
     Playback.Mpv
     Playback.Native
     Playback.Protocol
+    Playback.SDL
     Playback.Window
     Terminal.Graphics
     UI.App
@@ -119,12 +126,25 @@ executable lazyfin
   if flag(sanitize)
     ghc-options:  -optl-fsanitize=address,undefined
 
+executable lazyfin-playdriver
+  if !flag(test-driver)
+    buildable:        False
+  default-language:   GHC2021
+  default-extensions: LambdaCase OverloadedStrings
+  hs-source-dirs:     test/engine
+  main-is:            Player.hs
+  ghc-options:        -Wall -threaded
+  build-depends:      lazyfin, base, text, time
+  if flag(sanitize)
+    ghc-options:      -optl-fsanitize=address,undefined
+
 test-suite spec
-  import:         shared
+  import:        shared
   type:           exitcode-stdio-1.0
   hs-source-dirs: test
   main-is:        Spec.hs
   other-modules:
+    AudioSpec
     GraphicsSpec
     JellyfinSpec
     NativeSpec

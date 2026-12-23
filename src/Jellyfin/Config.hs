@@ -77,7 +77,7 @@ savePreferences dir prefs = do
 newtype Stored = Stored {unStored :: Prefs}
 
 instance ToJSON Stored where
-  toJSON (Stored (Prefs audio subtitle subtitles bitrate speed autoplay theme ascii)) =
+  toJSON (Stored (Prefs audio subtitle subtitles bitrate speed autoplay theme ascii delay)) =
     object
       [ "audioLanguage" .= audio
       , "subtitleLanguage" .= subtitle
@@ -87,11 +87,12 @@ instance ToJSON Stored where
       , "autoplayNext" .= autoplay
       , "theme" .= theme
       , "asciiOnly" .= ascii
+      , "audioDelay" .= delay
       ]
 
 instance FromJSON Stored where
   parseJSON = withObject "prefs" $ \o -> do
-    let Prefs audio subtitle subtitles bitrate speed autoplay theme ascii = defaultPrefs
+    let Prefs audio subtitle subtitles bitrate speed autoplay theme ascii delay = defaultPrefs
     fmap Stored $
       Prefs
         <$> o .:? "audioLanguage" .!= audio
@@ -102,6 +103,7 @@ instance FromJSON Stored where
         <*> o .:? "autoplayNext" .!= autoplay
         <*> o .:? "theme" .!= theme
         <*> o .:? "asciiOnly" .!= ascii
+        <*> o .:? "audioDelay" .!= delay
 
 -- | Random identifier the server uses to tell installations apart.
 deviceId :: FilePath -> IO Text

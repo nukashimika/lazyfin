@@ -279,6 +279,7 @@ setting st width emphasis s = rowLine lk width emphasis " " mempty (padTo lk 20 
       SAudioLanguage -> ("Audio language", languageName (prefAudioLanguage p))
       SSubtitleLanguage -> ("Subtitle language", languageName (prefSubtitleLanguage p))
       SSpeed -> ("Speed", speedText (prefSpeed p))
+      SAudioDelay -> ("Audio delay", delayText (prefAudioDelay p))
       SBitrate -> ("Max bitrate", bitrateName (prefMaxBitrate p))
       STheme -> ("Theme", themeNames !! (prefTheme p `mod` length themeNames))
       SAscii -> ("ASCII only", onOff (prefAsciiOnly p))

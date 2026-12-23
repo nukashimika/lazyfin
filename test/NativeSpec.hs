@@ -14,10 +14,10 @@ import Core.Types
 import Playback.Native
 
 request :: PlayRequest
-request = PlayRequest "/nonexistent" (Secret "") 42 "t" [] DirectPlay [] Nothing Nothing 1 False
+request = PlayRequest "/nonexistent" (Secret "") 42 "t" [] DirectPlay [] Nothing Nothing 1 False 0
 
 playing :: Snapshot
-playing = Snapshot Playing 42 (Just 600) False 1 100 False 1
+playing = Snapshot Playing 42 (Just 600) False 1 100 False 1 False
 
 tracks :: [Track]
 tracks = [Track 1 AudioTrack "eng" True (Just "eng"), Track 2 AudioTrack "jpn" False (Just "jpn")]
@@ -41,6 +41,7 @@ fake state calls =
         stopped <- elem "stop" <$> readIORef calls
         threadDelay 50000
         pure (if stopped then NoMore else Picture (Poster 2 1 (BS.replicate 6 0))),
+      engineSound = pure (),
       engineStop = note "stop",
       engineClose = note "close"
     }
@@ -102,6 +103,14 @@ spec = describe "Playback.Native" $ do
     positions es `shouldBe` [600]
     last es `shouldBe` Ended Finished
 
+  it "says when the sound output is lost" $ do
+    r <- start Nothing playing
+    set r (\s -> s {snapNoDevice = True})
+    send r Quit
+    wait r
+    es <- events r
+    [b | AudioMissing b <- es] `shouldBe` [True]
+
   it "shows 0 volume while muted and unmutes on a new volume" $ do
     r <- start Nothing playing {snapMuted = True}
     es <- events r
@@ -133,6 +142,15 @@ spec = describe "Playback.Native" $ do
     take 1 c `shouldBe` ["resize (640,360)"]
     last c `shouldBe` "close"
 
+  it "closes the engine even if the sound output never returns" $ do
+    log_ <- newIORef []
+    state <- newIORef playing {snapPhase = Over Finished}
+    never <- newEmptyMVar
+    let engine = (fake state log_) {engineSound = takeMVar never}
+    player <- startEngine Nothing (pure (Just engine)) request (\_ -> pure ())
+    timeout 3000000 (playerWait player) >>= (`shouldSatisfy` isJust)
+    last <$> readIORef log_ `shouldReturn` "close"
+
   -- The real engine on the fixtures of test/engine/fixtures.py, without a sound server.
   it "plays a file to the end, with pictures, tracks and an exact last position" $ fixture "tracks.mkv" $ \file -> do
     (pictures, es) <- real file 0 []
@@ -151,11 +169,24 @@ spec = describe "Playback.Native" $ do
     last (positions es) `shouldSatisfy` (\p -> p > 2.9 && p < 3.1)
     last es `shouldBe` Ended Stopped
 
+  it "goes on drawing in a box too small for a picture" $ fixture "sync.mkv" $ \file -> do
+    (pictures, es) <- realIn (1, 1) file 18 []
+    pictures `shouldSatisfy` (> 0)
+    last es `shouldBe` Ended Finished
+
   it "plays without anywhere to draw" $ fixture "sync.mkv" $ \file -> do
     seen <- newIORef []
     player <- startNativeWith defaultNativeConfig {nullAudio = True} request {playUrl = fromString file, playStart = 0} (\e -> modifyIORef' seen (<> [e]))
     timeout 30000000 (playerWait player) >>= (`shouldSatisfy` isJust)
     last <$> readIORef seen `shouldReturn` Ended Finished
+
+  -- 'runAudio' counts the other way: how much later the sound arrives than the output says.
+  it "gives the sound output the audio delay, reversed, for either sign" $ fixture "sync.mkv" $ \file -> forM_ [0.25, -0.1] $ \delay -> do
+    given <- newIORef Nothing
+    let cfg = defaultNativeConfig {nullAudio = True, runSound = \output d source -> writeIORef given (Just d) >> runSound defaultNativeConfig output d source}
+    player <- startNativeWith cfg request {playUrl = fromString file, playStart = 18, playAudioDelay = delay} (\_ -> pure ())
+    timeout 30000000 (playerWait player) >>= (`shouldSatisfy` isJust)
+    readIORef given `shouldReturn` Just (negate delay)
 
   it "says only Failed for a missing file" $ do
     (_, es) <- real "/nonexistent.mkv" 42 []
@@ -168,10 +199,12 @@ spec = describe "Playback.Native" $ do
       there <- doesFileExist file
       if there then act file else pendingWith "no engine fixtures"
 
-    real file from commands = do
+    real = realIn (320, 180)
+
+    realIn box file from commands = do
       drawn <- newIORef (0 :: Int)
       seen <- newIORef []
-      let output = Sink (pure (320, 180)) (\(Poster w h rgb) -> when (BS.length rgb == w * h * 3) (modifyIORef' drawn (+ 1))) (pure ())
+      let output = Sink (pure box) (\(Poster w h rgb) -> when (BS.length rgb == w * h * 3) (modifyIORef' drawn (+ 1))) (pure ())
           cfg = defaultNativeConfig {sink = Just output, hardwareDecode = False, nullAudio = True}
       player <- startNativeWith cfg request {playUrl = fromString file, playStart = from} (\e -> modifyIORef' seen (<> [e]))
       forM_ commands $ \c -> threadDelay 600000 >> playerCommand player c

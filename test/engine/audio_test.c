@@ -1,13 +1,11 @@
-/* Drives cbits/audio.c and clock.c as the engine would. Run by audio_test.py.
- *
- *   audio_test CASE DIR            logic, null output, no sound server
- *   audio_test device FILE         real output: paused until a line on stdin
- */
+/* Drives cbits/audio.c and clock.c as the engine and Playback.Audio would, with
+ * no sound server. Run by audio_test.py:  audio_test CASE DIR */
 #include "lazyfin_engine.h"
 #include "lf_internal.h"
 
 #include <libavformat/avformat.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +14,12 @@
 static void nap(int ms) {
   struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
   nanosleep(&t, NULL);
+}
+
+static double mono(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
 static int queued(lf_queue *q) {
@@ -64,12 +68,6 @@ static void demux(lf_queue *q, const char *path, double from) {
 
 /* ---- cases -------------------------------------------------------------- */
 
-static double mono(void) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
-}
-
 static int failures;
 
 static void expect(int ok, const char *what, double got) {
@@ -85,14 +83,48 @@ typedef struct {
   lf_queue *q;
   lf_clock *clock;
   lf_audio *audio;
+  pthread_t output;
 } rig;
 
-static void up(rig *r, int null_output) {
+/* The caller's side of lf_audio_read, as Playback.Audio does it, into a queue
+ * that empties in real time. Ends when the packet queue is aborted. */
+static void *output(void *arg) {
+  rig *r = arg;
+  static float samples[4800 * 2];
+  double queued = 0, at = mono();
+  unsigned serial = 0;
+  int paused = 0, started = 0;
+  for (;;) {
+    double t = mono(), before = queued;
+    if (!paused)
+      queued = fmax(0, queued - (t - at));
+    at = t;
+    int room = (int)((0.2 - queued) * LF_PCM_RATE);
+    lf_pcm p;
+    if (lf_audio_read(r->audio, samples, room > 4800 ? 4800 : room, 2, &p, 5) != LF_OK)
+      return NULL;
+    int fresh = !started || p.serial != serial;
+    int taken = !fresh && queued < before;
+    if (fresh)
+      queued = 0;
+    started = 1;
+    serial = p.serial;
+    paused = p.paused;
+    queued += p.frames / (double)LF_PCM_RATE;
+    if (taken && !paused)
+      lf_audio_heard(r->audio, serial, p.end - queued * p.speed, p.speed, queued + 0.1);
+    if (p.eof && !paused && queued <= 0 && !lf_audio_drained(r->audio, serial))
+      lf_audio_set_drained(r->audio, serial);
+    nap(5);
+  }
+}
+
+static void up(rig *r) {
   memset(r, 0, sizeof *r);
   r->q = lf_queue_new();
   r->clock = lf_clock_new();
-  r->audio = r->q && r->clock ? lf_audio_open(r->q, r->clock, null_output) : NULL;
-  if (!r->audio) {
+  r->audio = r->q && r->clock ? lf_audio_open(r->q, r->clock) : NULL;
+  if (!r->audio || pthread_create(&r->output, NULL, output, r) != 0) {
     printf("  FAIL no audio pipeline\n");
     exit(1);
   }
@@ -101,6 +133,7 @@ static void up(rig *r, int null_output) {
 static double down(rig *r) {
   lf_queue_abort(r->q);
   double t = mono();
+  pthread_join(r->output, NULL);
   lf_audio_close(r->audio);
   t = mono() - t;
   lf_clock_free(r->clock);
@@ -124,7 +157,7 @@ static void cases(const char *name, const char *dir) {
   rig r;
 #define FIXTURE(f) (snprintf(path, sizeof path, "%s/%s", dir, f), path)
   if (!strcmp(name, "clock")) { /* real time, pause, resume */
-    up(&r, 1);
+    up(&r);
     expect(isnan(lf_clock_get(r.clock, 0)), "no reading before sound", 0);
     demux(r.q, FIXTURE("sync.mkv"), 0);
     nap(1000);
@@ -138,7 +171,7 @@ static void cases(const char *name, const char *dir) {
     near("resumes where it was", lf_clock_get(r.clock, 0), at + 1, 0.15);
     near("close while playing", down(&r), 0, 0.2);
   } else if (!strcmp(name, "late")) { /* audio starting at 2 s must not move time */
-    up(&r, 1);
+    up(&r);
     demux(r.q, FIXTURE("late-audio.mkv"), 0);
     nap(1000);
     near("clock during the leading gap", lf_clock_get(r.clock, 0), 1, 0.08);
@@ -146,7 +179,7 @@ static void cases(const char *name, const char *dir) {
   } else if (!strcmp(name, "speed")) {
     const double speeds[] = {0.25, 1.5, 4};
     for (int i = 0; i < 3; i++) {
-      up(&r, 1);
+      up(&r);
       lf_audio_set_speed(r.audio, speeds[i]);
       demux(r.q, FIXTURE("sync.mkv"), 0);
       nap(500);
@@ -156,7 +189,7 @@ static void cases(const char *name, const char *dir) {
       down(&r);
     }
   } else if (!strcmp(name, "end")) { /* 20 s at 4x: drained on time, clock then runs on */
-    up(&r, 1);
+    up(&r);
     lf_audio_set_speed(r.audio, 4);
     demux(r.q, FIXTURE("sync.mkv"), 0);
     near("drained after", until_drained(&r, 0, 8), 5, 0.3);
@@ -166,7 +199,7 @@ static void cases(const char *name, const char *dir) {
     near("keeps running after the sound ends", lf_clock_get(r.clock, 0) - a, 2, 0.2);
     down(&r);
   } else if (!strcmp(name, "seek")) {
-    up(&r, 1);
+    up(&r);
     demux(r.q, FIXTURE("sync.mkv"), 0);
     nap(500);
     lf_queue_flush(r.q, 1);
@@ -188,7 +221,7 @@ static void cases(const char *name, const char *dir) {
     near("and the clock starts at the target", lf_clock_get(r.clock, 3), 15, 0.5);
     down(&r);
   } else if (!strcmp(name, "change")) { /* 44.1k mono to 48k stereo */
-    up(&r, 1);
+    up(&r);
     lf_audio_set_speed(r.audio, 2);
     demux(r.q, FIXTURE("change.ts"), 0);
     double took = until_drained(&r, 0, 9);
@@ -196,7 +229,7 @@ static void cases(const char *name, const char *dir) {
     expect(!lf_audio_failed(r.audio), "no failure", 0);
     down(&r);
   } else if (!strcmp(name, "broken")) { /* no decoder: consume, do not stall */
-    up(&r, 1);
+    up(&r);
     lf_item item = {.kind = LF_ITEM_STREAM, .time_base = {1, 1000}};
     item.par = avcodec_parameters_alloc();
     item.par->codec_type = AVMEDIA_TYPE_AUDIO;
@@ -211,51 +244,33 @@ static void cases(const char *name, const char *dir) {
     expect(lf_audio_failed(r.audio), "reports failure", 0);
     expect(queued(r.q) == 0, "queue consumed", queued(r.q));
     down(&r);
-  } else if (!strcmp(name, "noserver")) { /* run with PULSE_SERVER pointing nowhere */
-    up(&r, 0);
+  } else if (!strcmp(name, "lost")) { /* no sound output */
+    up(&r);
+    lf_audio_set_lost(r.audio);
     demux(r.q, FIXTURE("sync.mkv"), 0);
-    nap(1000);
+    nap(500);
+    expect(queued(r.q) > 100, "waits for a clock", queued(r.q));
+    lf_clock_set(r.clock, 0, 5, 1, INFINITY);
+    nap(500);
+    int ahead = queued(r.q);
+    nap(500);
+    expect(queued(r.q) > 0 && queued(r.q) < ahead, "discards at the clock's pace", queued(r.q));
     expect(lf_audio_failed(r.audio), "reports failure", 0);
-    expect(isnan(lf_clock_get(r.clock, 0)), "leaves the clock to the video", 0);
+    lf_queue_flush(r.q, 1);
+    demux(r.q, FIXTURE("sync.mkv"), 0);
+    nap(1500);
+    expect(queued(r.q) == 0, "but not for ever without one", queued(r.q));
+    expect(isnan(lf_clock_get(r.clock, 1)), "leaves the clock to the video", 0);
     near("close", down(&r), 0, 0.2);
   } else {
     expect(0, "unknown case", 0);
   }
 }
 
-/* Starts paused; on a line from stdin plays, printing "<unix time> <clock>". */
-static void device(const char *path, int volume) {
-  rig r;
-  up(&r, 0);
-  lf_audio_set_paused(r.audio, 1);
-  lf_audio_set_volume(r.audio, volume);
-  demux(r.q, path, 0);
-  nap(500);
-  if (lf_audio_failed(r.audio))
-    exit(1);
-  puts("ready");
-  fflush(stdout);
-  if (getchar() == EOF) /* the caller did not like where the stream is */
-    exit(1);
-  lf_audio_set_paused(r.audio, 0);
-  for (int i = 0; i < 350; i++) {
-    double c = lf_clock_get(r.clock, 0);
-    struct timespec t;
-    clock_gettime(CLOCK_REALTIME, &t);
-    if (!isnan(c))
-      printf("%.6f %.6f\n", (double)t.tv_sec + (double)t.tv_nsec / 1e9, c);
-    nap(20);
-  }
-  near("close while playing", down(&r), 0, 0.2);
-}
-
 int main(int argc, char **argv) {
   av_log_set_level(AV_LOG_QUIET);
   if (argc < 3)
     return 2;
-  if (!strcmp(argv[1], "device"))
-    device(argv[2], argc > 3 ? atoi(argv[3]) : 100);
-  else
-    cases(argv[1], argv[2]);
+  cases(argv[1], argv[2]);
   return failures != 0;
 }

@@ -83,30 +83,37 @@ double lf_clock_get(lf_clock *c, unsigned serial);
 
 /* ---- Audio pipeline (audio.c) -------------------------------------------
  *
- * One thread: queue -> decode -> resample / tempo / gain -> PulseAudio.
- * The controls only record the wish and return at once. The engine creates one
- * even with no audio stream, and sets paused, volume, muted and speed right
- * after lf_audio_open, before it pushes the first item.
+ * queue -> decode -> resample / tempo, on the thread that calls lf_audio_read;
+ * audio.c has no thread and no output device. The controls only record the wish
+ * and return at once. The engine creates one even with no audio stream, and
+ * sets paused, volume, muted and speed right after lf_audio_open, before it
+ * pushes the first item.
  */
 typedef struct lf_audio lf_audio;
 
-/* Starts the thread. in and clock outlive the lf_audio. NULL: no memory or
- * thread. A missing sound server is not a failure here: see lf_audio_failed.
- * null_output: open no device; consume and set the clock in real time. */
-lf_audio *lf_audio_open(lf_queue *in, lf_clock *clock, int null_output);
-/* The caller has aborted `in` first. Returns within a second even if a write to
- * the sound server is stuck; a thread left behind then must never touch `in` or
- * the clock again, as both are freed next. */
+/* in and clock outlive the lf_audio. NULL: no memory. */
+lf_audio *lf_audio_open(lf_queue *in, lf_clock *clock);
+/* The reader has stopped. */
 void lf_audio_close(lf_audio *a);
 
 void lf_audio_set_paused(lf_audio *a, int paused);
 void lf_audio_set_volume(lf_audio *a, int percent); /* 0 .. 100 */
 void lf_audio_set_muted(lf_audio *a, int muted);
 void lf_audio_set_speed(lf_audio *a, double speed); /* pitch preserved */
-/* The EOF of this serial was reached and everything before it was played. */
+/* These back lf_pcm_* (same contracts; engine.c forwards). */
+int lf_audio_read(lf_audio *a, float *out, int max_frames, int channels,
+                  lf_pcm *chunk, int timeout_ms);
+void lf_audio_heard(lf_audio *a, unsigned serial, double pts, double speed,
+                    double horizon);
+void lf_audio_set_drained(lf_audio *a, unsigned serial);
+void lf_audio_set_lost(lf_audio *a);
+/* Undoes set_lost, on the reading thread. */
+void lf_audio_set_found(lf_audio *a);
+
+/* What set_drained recorded for this serial. */
 int lf_audio_drained(lf_audio *a, unsigned serial);
-/* No sound is possible (no server, no decoder). The thread keeps consuming its
- * queue so that the demuxer does not stall, and no longer sets the clock. */
+/* No sound is possible (lost and not found again, or no decoder). Reads then discard at
+ * playback pace, so that the demuxer does not stall, and set no clock. */
 int lf_audio_failed(lf_audio *a);
 
 #endif

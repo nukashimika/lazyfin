@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
   snprintf(gone, sizeof gone, "%s/no-such.srt", base);
   lf_subtitle_source external[] = {{gone, "Gone", "eng"}, {srt, "Text", "fre"}, {ass, "Styled", "ger"}};
   lf_config c = {.url = media, .auth_header = argc > 3 ? argv[3] : NULL, .speed = 1, .paused = 1,
-                 .video_width = 640, .video_height = 640, .null_audio = 1, .subtitle_track = 0,
+                 .video_width = 640, .video_height = 640, .subtitle_track = 0,
                  .subtitles = external, .subtitle_count = 3};
   int error;
   lf_engine *e = lf_open(&c, &error);

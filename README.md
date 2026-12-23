@@ -8,9 +8,10 @@ Needs GHC 9.10, Cabal, mpv built with the `kitty` video output, and Ghostty or k
 
 The native engine (in development, mpv still does playback) also needs, to build, a C compiler, `pkg-config` and the
 development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`),
-`libpulse`, `libass` and SDL2; on Arch and Artix that is `ffmpeg libpulse libass sdl2-compat pkgconf`. At run time it needs the same
-libraries and a PulseAudio server (or `pipewire-pulse`). Built against FFmpeg 9.1, libpulse 17.0, libass 0.17.5 and SDL2 2.32 (sdl2-compat);
-older versions are untried. The window uses the Haskell `sdl2` package, a binding to the system SDL2. The libraries are linked dynamically; a distributed binary must meet their licences
+`libpulse`, `libass` and SDL3 (3.3 or later); on Arch and Artix that is `ffmpeg libpulse libass sdl3 pkgconf`. At run time it needs the same
+libraries and a PulseAudio server (or `pipewire-pulse`). Built against FFmpeg 9.1, libpulse 17.0, libass 0.17.5 and SDL 3.4.20;
+older versions are untried. The window and sound use a patched copy of the Haskell `sdl3` binding in
+[vendor/sdl3-hs](vendor/sdl3-hs/PATCHES.md), over the system SDL3. The libraries are linked dynamically; a distributed binary must meet their licences
 (FFmpeg is LGPL or GPL depending on how it was built).
 
     cabal run lazyfin               # your server
@@ -60,6 +61,7 @@ does; after a plain `cabal build`, delete `build/cbits` and the generated `build
 | `src/Jellyfin/` | HTTP client, config, mock |
 | `src/Playback/` | mpv over JSON IPC, native engine binding, mock |
 | `cbits/` | Native engine in C ([architecture](ARCHITECTURE.md)) |
+| `vendor/sdl3-hs/` | SDL3 binding, [patched](vendor/sdl3-hs/PATCHES.md) |
 | `src/Terminal/` | Kitty graphics: detection, video frames, images, sharing output with Vty |
 | `src/UI/` | Brick interface ([design](docs/DESIGN.md)) |
 

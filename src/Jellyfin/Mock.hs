@@ -198,6 +198,7 @@ mockRequest media prefs options it start =
     , playSubtitleTrack = if optSubtitleStream options == Just (-1) then Just 0 else Nothing
     , playSpeed = prefSpeed prefs
     , playAudioOnly = song
+    , playAudioDelay = prefAudioDelay prefs
     }
   where
     song = itemKind it == Song

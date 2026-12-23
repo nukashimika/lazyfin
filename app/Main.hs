@@ -39,7 +39,7 @@ main = do
           (Graphics.videoBox s)
           (\(Poster w h rgb) -> Graphics.showPixels s (w, h) rgb)
           (Graphics.endVideo s)
-      own output = startNativeWith (NativeConfig output hardware silent)
+      own output = startNativeWith defaultNativeConfig{sink = output, hardwareDecode = hardware, nullAudio = silent}
       engine request
         | not native = mpv request
         -- Music needs no window, and has no picture anywhere else either.

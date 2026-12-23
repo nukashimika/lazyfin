@@ -4,6 +4,8 @@
 set -e
 cd "$(dirname "$0")/.."
 export CABAL_DIR="$PWD/.cabal-home"
+# Nothing here may reach a real sound server.
+export SDL_AUDIO_DRIVER=dummy PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=nonexistent
 builddir="${BUILDDIR:-dist-newstyle/ci}"
 flags="--ghc-options=-Werror -fwerror-c"
 if [ -n "$SANITIZE" ]; then

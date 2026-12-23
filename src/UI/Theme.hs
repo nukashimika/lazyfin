@@ -1,7 +1,7 @@
 -- | Colour themes and glyph sets. Attributes name meanings, not looks; no state is carried by colour alone.
 module UI.Theme
   ( themeNames, themeMap
-  , accent, dim, strong, bad, rule, sel, held, field, fieldOn, keycap, surface
+  , accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface
   , Glyphs (..), glyphs
   ) where
 
@@ -10,11 +10,12 @@ import Brick.Widgets.Edit (editAttr, editFocusedAttr)
 import Data.Text (Text)
 import qualified Graphics.Vty as V
 
-accent, dim, strong, bad, rule, sel, held, field, fieldOn, keycap, surface :: AttrName
+accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface :: AttrName
 accent = attrName "accent" -- keys, progress, active destination
 dim = attrName "dim" -- muted: meta, labels
 strong = attrName "strong" -- titles
 bad = attrName "bad" -- errors
+alarm = attrName "alarm" -- the warning banner
 rule = attrName "rule" -- faint: separators, empty bar, disabled
 sel = attrName "sel" -- the focus bar
 held = attrName "held" -- the cursor of a region without focus
@@ -55,6 +56,7 @@ themeMap noColor rich n
         , (dim, fore muted)
         , (strong, on V.bold)
         , (bad, bold (fore (rgb 0xf7 0x76 0x8e)))
+        , (alarm, bold (both (rgb 0xff 0xff 0xff) (rgb 0xc0 0x1c 0x28)))
         , (rule, fore faint)
         , (sel, bold (both ink amber))
         , (held, on V.bold)
@@ -72,6 +74,7 @@ themeMap noColor rich n
         , (dim, fore V.brightBlack)
         , (strong, on V.bold)
         , (bad, bold (fore V.red))
+        , (alarm, bold (both V.brightWhite V.red))
         , (rule, fore V.brightBlack)
         , (sel, bold (both V.black V.yellow))
         , (held, on V.bold)
@@ -86,6 +89,7 @@ themeMap noColor rich n
             , (dim, both V.white V.black)
             , (strong, bold (both white V.black))
             , (bad, bold (both V.brightRed V.black))
+            , (alarm, bold (both V.brightWhite V.red))
             , (rule, both V.white V.black)
             , (sel, bold (both V.black yellow))
             , (held, bold (both white V.black))
@@ -102,6 +106,7 @@ themeMap noColor rich n
         , (dim, on V.dim)
         , (strong, on V.bold)
         , (bad, on V.bold)
+        , (alarm, bold (on V.reverseVideo))
         , (rule, on V.dim)
         , (sel, bold (on V.reverseVideo))
         , (held, on V.bold)

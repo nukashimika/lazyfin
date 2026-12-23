@@ -1,6 +1,7 @@
 -- | Renders whole screens to text, to check what is actually shown.
 module UIDrawSpec (spec) where
 
+import Data.List (isInfixOf)
 import Brick (renderWidget)
 import Data.Char (isAscii)
 import Data.Foldable (toList)
@@ -13,9 +14,10 @@ import Test.Hspec
 
 import qualified Core.Queue as Q
 import Core.Types
+import Terminal.Graphics (Rect (..))
 import UI.Content (panelOverflow)
 import UI.Draw
-import UI.Layout (layout)
+import UI.Layout (layout, videoRect)
 import UI.Model
 import UI.State
 import UI.Theme
@@ -98,7 +100,7 @@ spec = do
 
   it "says what is being played and how" $ do
     let status = PlayerStatus 90 (Just 600) True [] 1.5 0 Nothing
-        playing' = Playing 1 partial (Just status) Nothing (Just Transcode) [] defaultOptions
+        playing' = Playing 1 partial (Just status) Nothing (Just Transcode) [] defaultOptions False
     render (100, 20) st{playing = Just playing'} `shouldContain` "1:30 / 10:00"
     let now = showing (nowRows True [partial] 0)
         screen' = render (120, 35) now{dest = DNow, playing = Just playing', views = [v{vPlace = PQueue} | v <- views now]}
@@ -110,17 +112,30 @@ spec = do
     render (80, 20) failed' `shouldContain` "! Server timed"
 
   it "shows a problem even with the video controls hidden" $ do
-    let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions
+    let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions False
     render (80, 20) st{playing = Just film, cinema = True, bare = True, notice = Just (Problem "End of queue")}
       `shouldContain` "! End of queue"
 
   it "offers skipping and the queue under the video only when there is a queue" $ do
-    let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions
+    let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions False
         watching = st{playing = Just film, cinema = True}
         both = watching{queue = Q.fromList [partial, watched] 0}
     mapM_ (render (80, 20) both `shouldContain`) ["Skip", "Queue", "esc Back"]
     render (80, 20) watching `shouldNotContain` "Queue"
     render (80, 20) watching `shouldContain` "f Hide"
+
+  it "warns across the top while there is no audio device, over pages and video" $ do
+    let film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions True
+        warning = "It appears you have no working audio device !"
+    mapM_
+      (\s -> take 1 (lines (render (80, 20) s)) `shouldSatisfy` any (warning `isInfixOf`))
+      [st{playing = Just film}, st{playing = Just film, cinema = True}, st{playing = Just film, cinema = True, bare = True}]
+    render (80, 20) st{playing = Just film{pNoAudio = False}} `shouldNotContain` warning
+
+  it "starts the video below the no-audio banner" $ do
+    let film missing = Playing 1 partial Nothing Nothing Nothing [] defaultOptions missing
+        top missing = rTop <$> videoRect st{termSize = (80, 20), playing = Just (film missing), cinema = True}
+    (top False, top True) `shouldBe` (Just 0, Just 1)
 
   it "offers both ways to sign in" $ do
     let screen' = render (60, 20) initialState{screen = SignIn (newForm "http://host" "me" Nothing)}

@@ -44,6 +44,7 @@ playItemEvery heartbeat backend start item options notify =
               Nothing -> send ReportStarted now
               Just old | due old previous now -> send ReportProgress now
               _ -> pure ()
+          AudioMissing _ -> pure ()
           Ended _ -> do
             readIORef latest >>= \case
               Just final -> send ReportStopped final

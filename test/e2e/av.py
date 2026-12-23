@@ -89,9 +89,11 @@ class NullSink:
                 f"--audio-client-name={NAME}", "--audio-fallback-to-null=yes"]
 
     def native_env(self):
-        """For the native engine, which takes the default device: name ours, and forbid any other."""
-        return {"PULSE_SINK": self.name, "PULSE_PROP_OVERRIDE":
-                f"application.name={NAME} node.dont-fallback=true node.dont-reconnect=true node.dont-move=true"}
+        """For the native engine, which takes the default device: name ours, and forbid any other. SDL3 ignores
+        PULSE_SINK, so SDL is held to its PipeWire backend, whose streams take their properties from here."""
+        return {"SDL_AUDIO_DRIVER": "pipewire", "PIPEWIRE_PROPS":
+                f'{{ application.name = "{NAME}" target.object = "{self.name}" node.dont-fallback = true '
+                "node.dont-reconnect = true node.dont-move = true }"}
 
     def strays(self):
         """Is a stream of Lazyfin's anywhere but here? Under either name, in case the override was lost."""
@@ -186,7 +188,8 @@ def told_sink(sink):
                 if c.read().strip() == "lazyfin":
                     env = e.read().split(b"\0")
                     if b"LAZYFIN_E2E=1" in env:
-                        found.append(f"PULSE_SINK={sink.name}".encode() in env and b"LAZYFIN_ENGINE=native" in env)
+                        wanted = [f"{k}={v}".encode() for k, v in sink.native_env().items()]
+                        found.append(all(w in env for w in wanted) and b"LAZYFIN_ENGINE=native" in env)
         except OSError:
             pass
     return found == [True]
