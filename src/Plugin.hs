@@ -3,12 +3,13 @@
 Each plugin is a process of its own ('pluginProcess', this same program), so one
 that hangs or crashes is killed without touching anything else, and it never
 holds the Jellyfin token. The two talk in lines of JSON over its stdin and
-stdout: an event goes in, any number of calls come back, then @done@.
+stdout: an event goes in, any number of calls come back, then @done@. A call
+that wants something is an @ask@, answered with a @reply@ or a @failure@ line.
 
-A plugin sees playback by wrapping 'StartPlayer', so the interface knows nothing
-of it.
+A plugin sees playback by wrapping 'StartPlayer' and 'Backend', so the interface
+knows nothing of it.
 -}
-module Plugin (Host, loadPlugins, closePlugins, hookPlayer, onNotice, pluginProcess) where
+module Plugin (Host, loadPlugins, closePlugins, hookPlayer, hookBackend, onNotice, pluginProcess) where
 
 import Control.Concurrent
 import Control.Exception
@@ -24,9 +25,13 @@ import Data.Char (isControl)
 import Data.Foldable (for_)
 import Data.IORef
 import Data.List (sort)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8Lenient, encodeUtf8)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import qualified Data.Vector as V
+import GHC.Clock (getMonotonicTimeNSec)
 import qualified HsLua.Core as Lua
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.Exit (ExitCode (ExitFailure))
@@ -47,6 +52,8 @@ data Host = Host
   { queues :: [Chan Value] -- ^ one per plugin
   , children :: IORef [ProcessHandle]
   , current :: IORef (Maybe Player)
+  , prepared :: IORef (Maybe (Text, [Pair])) -- ^ what was last asked for, by its URL
+  , playback :: IORef (Maybe [Pair]) -- ^ what is playing, as of now
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
   }
 
@@ -57,7 +64,7 @@ loadPlugins :: FilePath -> [String] -> FilePath -> IO Host
 loadPlugins program args dir = do
   present <- doesDirectoryExist dir
   files <- if present then sort . filter ((== ".lua") . takeExtension) <$> listDirectory dir else pure []
-  host <- Host [] <$> newIORef [] <*> newIORef Nothing <*> newIORef (Left [])
+  host <- Host [] <$> newIORef [] <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
   running <- forM files $ \file -> do
     queue <- newChan
     void . forkIO $ serve host (T.pack (takeBaseName file)) program (args ++ [dir </> file]) queue
@@ -84,26 +91,29 @@ serve host name program args queue =
           (proc program args)
             {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle nowhere, close_fds = True}
       atomicModifyIORef' (children host) ((,()) . (child :))
-      let -- Its answers to the last thing sent; False when it is finished with.
-          answers = do
-            line <- B8.hGetLine from
-            case decodeStrict line of
-              Just said
-                | KeyMap.member "done" said -> pure True
-                | Just why <- field said "error" -> False <$ off why
-                | otherwise -> obey said >> answers
-              Nothing -> False <$ off "it made no sense"
-          heard =
-            timeout limit (try answers) >>= \case
+      let send message = B.hPut to (BL.toStrict (encode message) <> "\n") >> hFlush to
+          -- Its answers to the last thing sent; False when it is finished with.
+          -- Only the time spent waiting for the plugin counts against it.
+          heard left = do
+            before <- getMonotonicTimeNSec
+            got <- timeout (max 0 left) (try (B8.hGetLine from))
+            after <- getMonotonicTimeNSec
+            let remaining = left - fromIntegral ((after - before) `div` 1000)
+            case got of
               Nothing -> False <$ off "took too long"
               Just (Left (_ :: IOException)) -> False <$ off "it stopped"
-              Just (Right going) -> pure going
+              Just (Right line) -> case decodeStrict line of
+                Just said
+                  | KeyMap.member "done" said -> pure True
+                  | Just why <- field said "error" -> False <$ off why
+                  | Just question <- field said "ask" -> answer host question >>= send >> heard remaining
+                  | otherwise -> obey said >> heard remaining
+                Nothing -> False <$ off "it made no sense"
           events = do
-            event <- readChan queue
-            B.hPut to (BL.toStrict (encode event) <> "\n") >> hFlush to
-            going <- heard
+            readChan queue >>= send
+            going <- heard limit
             when going events
-      (heard >>= \ready -> when ready events)
+      (heard limit >>= \ready -> when ready events)
         `finally` (kill child >> waitForProcess child >> (try (hClose to) :: IO (Either IOException ())))
     field :: (FromJSON a) => Object -> Key.Key -> Maybe a
     field said key = KeyMap.lookup key said >>= parseMaybe parseJSON
@@ -116,6 +126,43 @@ serve host name program args queue =
             Just "stop" -> Just Quit
             _ -> Nothing
       for_ command $ \c -> readIORef (current host) >>= mapM_ (\p -> playerCommand p c)
+
+-- | What a plugin's question gets back.
+answer :: Host -> Text -> IO Value
+answer host = \case
+  "state" -> do
+    now <- readIORef (playback host)
+    pure $ object ["reply" .= fmap object now]
+  other -> pure $ object ["failure" .= ("unknown question " <> other)]
+
+{- | The plugins' view of the library: what is being played, and by whom. Their
+messages arrive the way another device's would.
+-}
+hookBackend :: Host -> Backend -> Backend
+hookBackend host backend
+  | null (queues host) = backend
+  | otherwise =
+      backend
+        { listenRemote = \emit -> onNotice host (emit . IncomingMessage) >> listenRemote backend emit
+        , preparePlayback = \item options -> do
+            result <- preparePlayback backend item options
+            for_ result $ \(request, _) -> do
+              account <- savedAccount backend
+              writeIORef (prepared host) (Just (playUrl request, describe item ++ ["user" .= accountUser a | Just a <- [account]]))
+            pure result
+        }
+
+-- | An item as plugins see it.
+describe :: Item -> [Pair]
+describe item =
+  ["id" .= ident (itemId item), "kind" .= T.toLower (T.pack (show (itemKind item))), "name" .= itemName item]
+    ++ ["year" .= n | Just n <- [itemYear item]]
+    ++ ["series" .= n | Just n <- [itemSeriesName item]]
+    ++ ["series_id" .= ident n | Just n <- [itemSeriesId item]]
+    ++ ["season" .= n | Just n <- [itemSeason item]]
+    ++ ["episode" .= n | Just n <- [itemEpisode item]]
+  where
+    ident (ItemId i) = i
 
 -- | Where plugin messages go. Those from before now are delivered at once.
 onNotice :: Host -> (Text -> IO ()) -> IO ()
@@ -137,9 +184,11 @@ hookPlayer host start request emit
   | otherwise = do
       -- Position, and pause, as last reported: at most one "progress" a second.
       seen <- newIORef (playStart request, False, Nothing :: Maybe Double)
-      let send :: Text -> [Pair] -> IO ()
+      known <- readIORef (prepared host)
+      let item = ("title" .= playTitle request) : concat [fields | Just (url, fields) <- [known], url == playUrl request]
+          send :: Text -> [Pair] -> IO ()
           send event fields =
-            let message = object ["event" .= event, "data" .= object (("title" .= playTitle request) : fields)]
+            let message = object ["event" .= event, "data" .= object (item ++ fields)]
              in mapM_ (`writeChan` message) (queues host)
           watched event = do
             case event of
@@ -149,12 +198,14 @@ hookPlayer host start request emit
                     paused = statusPaused s
                     fields = ["position" .= at, "paused" .= paused] ++ ["duration" .= d | Just d <- [statusDuration s]]
                     due = maybe True ((>= 1) . abs . subtract at) told
+                writeIORef (playback host) (Just (item ++ fields ++ detail s))
                 when (paused /= wasPaused) $ send (if paused then "pause" else "resume") fields
                 when due $ send "progress" fields
                 writeIORef seen (at, paused, if due then Just at else told)
               Ended reason -> do
                 (at, _, _) <- readIORef seen
                 writeIORef (current host) Nothing
+                writeIORef (playback host) Nothing
                 send "end" ["position" .= at, "reason" .= word reason]
               AudioMissing _ -> pure ()
             emit event
@@ -163,6 +214,21 @@ hookPlayer host start request emit
             Finished -> "finished"
             Stopped -> "stopped"
             Failed _ -> "failed"
+          detail s =
+            [ "speed" .= statusSpeed s
+            , "volume" .= statusVolume s
+            , "tracks"
+                .= [ object
+                      [ "id" .= trackId t
+                      , "kind" .= (if trackKind t == AudioTrack then "audio" else "subtitle" :: Text)
+                      , "label" .= trackLabel t
+                      , "language" .= fromMaybe "" (trackLanguage t)
+                      , "selected" .= trackSelected t
+                      ]
+                   | t <- statusTracks s
+                   ]
+            ]
+      writeIORef (playback host) (Just (item ++ ["position" .= playStart request]))
       player <- start request watched
       writeIORef (current host) (Just player)
       send "start" ["position" .= playStart request, "audio_only" .= playAudioOnly request]
@@ -190,8 +256,21 @@ pluginProcess file = do
     now <- readIORef running
     when (before /= 0 && before == now) $ exitImmediately (ExitFailure 1)
   l <- Lua.newstate
-  let guarded act = do
-        atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= writeIORef running
+  let begin = atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= writeIORef running
+      -- Waiting for Lazyfin is not the plugin taking too long.
+      ask question = do
+        writeIORef running 0
+        tell ["ask" .= question]
+        line <- try (B8.getLine)
+        begin
+        pure $ case line of
+          Left (e :: IOException) -> Left (T.pack (show e))
+          Right said -> case decodeStrict said :: Maybe Object of
+            Just o | Just v <- KeyMap.lookup "reply" o -> Right v
+            Just o | Just (String why) <- KeyMap.lookup "failure" o -> Left why
+            _ -> Left "no answer"
+      guarded act = do
+        begin
         outcome <- try (Lua.runWith l act)
         writeIORef running 0
         case outcome of
@@ -204,7 +283,7 @@ pluginProcess file = do
           going <- guarded (for_ (decodeStrict line) dispatch)
           when going serveEvents
   loaded <- guarded $ do
-    setUp
+    setUp ask
     run prelude "api"
     Lua.liftIO (B.readFile file) >>= \code -> run code (encodeUtf8 (T.pack (takeBaseName file)))
   when loaded serveEvents
@@ -219,13 +298,21 @@ pluginProcess file = do
 push :: Value -> L ()
 push = \case
   String t -> Lua.pushstring (encodeUtf8 t)
-  Number n -> Lua.pushnumber (realToFrac n)
+  -- Whole numbers as Lua integers, so that they print as such.
+  Number n
+    | fromInteger whole == n -> Lua.pushinteger (fromInteger whole)
+    | otherwise -> Lua.pushnumber (realToFrac n)
+    where
+      whole = round n
   Bool b -> Lua.pushboolean b
   Object fields -> do
     Lua.newtable
     for_ (KeyMap.toList fields) $ \(key, value) ->
       push value >> Lua.setfield (-2) (Lua.Name (encodeUtf8 (Key.toText key)))
-  _ -> Lua.pushnil
+  Array values -> do
+    Lua.newtable
+    for_ (zip [1 ..] (V.toList values)) $ \(i, value) -> push value >> Lua.rawseti (-2) i
+  Null -> Lua.pushnil
 
 -- | Compile and run a chunk.
 run :: B.ByteString -> B.ByteString -> L ()
@@ -238,8 +325,8 @@ call :: Lua.NumArgs -> L ()
 call n = Lua.pcall n 0 Nothing >>= \status -> unless (status == Lua.OK) Lua.throwErrorAsException
 
 -- | The base libraries, less what reaches outside, and the calls into Lazyfin.
-setUp :: L ()
-setUp = do
+setUp :: (Text -> IO (Either Text Value)) -> L ()
+setUp ask = do
   Lua.openbase
   -- These only push their table: naming it is up to us.
   for_ [("string", Lua.openstring), ("table", Lua.opentable), ("math", Lua.openmath)] $ \(n, open) -> open >> Lua.setglobal n
@@ -252,6 +339,15 @@ setUp = do
   register "__seek" $ number "seek"
   register "__seek_by" $ number "seek_by"
   register "__stop" $ command "stop" []
+  Lua.pushHaskellFunction (Lua.liftIO getPOSIXTime >>= \t -> 1 <$ Lua.pushnumber (realToFrac t)) >> Lua.setglobal "__now"
+  -- A value, or nil and why not.
+  Lua.pushHaskellFunction
+    ( Lua.tostring 1 >>= \question ->
+        Lua.liftIO (ask (maybe "" decodeUtf8Lenient question)) >>= \case
+          Right value -> 1 <$ push value
+          Left why -> 2 <$ (Lua.pushnil >> Lua.pushstring (encodeUtf8 why))
+    )
+    >> Lua.setglobal "__ask"
   where
     register :: Lua.Name -> L () -> L ()
     register n f = Lua.pushHaskellFunction (0 <$ f) >> Lua.setglobal n
@@ -266,6 +362,7 @@ prelude =
   \lazyfin = {\n\
   \  api = 0,\n\
   \  notify = __notify,\n\
+  \  now = __now,\n\
   \  player = { pause = __pause, seek = __seek, seek_by = __seek_by, stop = __stop },\n\
   \  on = function(event, fn)\n\
   \    local list = handlers[event]\n\
@@ -273,7 +370,9 @@ prelude =
   \    list[#list + 1] = fn\n\
   \  end,\n\
   \}\n\
+  \local ask = __ask\n\
+  \function lazyfin.player.state() return ask('state') end\n\
   \function __emit(event, data)\n\
   \  for _, fn in ipairs(handlers[event] or {}) do fn(data) end\n\
   \end\n\
-  \__notify, __pause, __seek, __seek_by, __stop = nil\n"
+  \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n"

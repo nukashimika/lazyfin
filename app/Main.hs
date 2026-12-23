@@ -63,8 +63,7 @@ interface args = do
   backend <- if demo then mockBackend else newBackend
   self <- getExecutablePath
   plugins <- loadPlugins self ["--plugin-host"] . (</> "plugins") =<< defaultConfigDir
-  -- Their messages arrive the way another device's would.
-  let extended = backend{listenRemote = \emit -> onNotice plugins (emit . IncomingMessage) >> listenRemote backend emit}
+  let extended = hookBackend plugins backend
   main' <- myThreadId
   -- A closing terminal can send both; only the first may interrupt, or cleanup would be cut short.
   leaving <- newIORef False

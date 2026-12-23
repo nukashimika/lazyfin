@@ -3,15 +3,20 @@ module PluginSpec (spec) where
 import Control.Concurrent
 import Control.Exception (bracket, finally)
 import Data.List (sort)
+import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.Directory
+import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
+import System.IO
+import System.Process
 import System.Posix.Temp (mkdtemp)
 import System.Timeout (timeout)
 import Test.Hspec
 
 import Core.Types
+import Jellyfin.Mock (mockBackend)
 import Plugin
 
 request :: PlayRequest
@@ -72,3 +77,55 @@ spec = describe "plugins" $ do
         (\_ said _ -> sequence [said, said, said, said])
     sort (map (T.takeWhile (/= ':')) said)
       `shouldBe` ["Plugin a is off", "Plugin b is off", "Plugin d is off", "[2Jstill here"]
+
+  it "are told what is playing and by whom, and can ask for it" $ do
+    mock <- mockBackend
+    item <- resumeItems mock >>= either (fail . show) (maybe (fail "no items") pure . listToMaybe)
+    let script =
+          "lazyfin.on('start', function(e) lazyfin.notify(e.user .. ' ' .. e.id .. ' ' .. e.kind) end)\n\
+          \lazyfin.on('pause', function()\n\
+          \  local now = lazyfin.player.state()\n\
+          \  lazyfin.notify(now.name .. ' ' .. math.floor(now.position) .. ' ' .. now.volume)\n\
+          \end)\n"
+        ItemId ident = itemId item
+        backend host =
+          hookBackend host mock
+            { savedAccount = pure (Just (Account "server" "alice"))
+            , preparePlayback = \_ _ -> pure (Right (request, error "nothing is reported"))
+            }
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "a.lua") script
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      said <- newChan
+      onNotice host (writeChan said)
+      events <- newEmptyMVar
+      let fake _ emit = do
+            putMVar events emit
+            pure (Player (\_ -> pure ()) (pure ()))
+          next = timeout 5000000 (readChan said) >>= maybe (fail "nothing came") pure
+      flip finally (closePlugins host) $ do
+        preparePlayback (backend host) item defaultOptions >>= either (fail . show) (\_ -> pure ())
+        _ <- hookPlayer host fake request (\_ -> pure ())
+        emit <- takeMVar events
+        next >>= (`shouldBe` T.unwords ["alice", ident, T.toLower (T.pack (show (itemKind item)))])
+        emit (status 7 True)
+        next >>= (`shouldBe` T.unwords [itemName item, "7", "100"])
+
+  it "are not timed while they wait for an answer" $
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "a.lua") "lazyfin.on('start', function() local v, why = lazyfin.player.state() lazyfin.notify(why) end)"
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      (Just to, Just from, _, child) <-
+        createProcess (proc program ["--plugin-host", dir </> "a.lua"]){std_in = CreatePipe, std_out = CreatePipe}
+      let next = timeout 8000000 (hGetLine from) >>= maybe (fail "nothing came") pure
+          send line = hPutStrLn to line >> hFlush to
+      next >>= (`shouldBe` "{\"done\":true}")
+      send "{\"event\":\"start\",\"data\":{}}"
+      next >>= (`shouldBe` "{\"ask\":\"state\"}")
+      threadDelay 3500000
+      send "{\"failure\":\"slow\"}"
+      next >>= (`shouldBe` "{\"notify\":\"slow\"}")
+      next >>= (`shouldBe` "{\"done\":true}")
+      hClose to
+      waitForProcess child >>= (`shouldBe` ExitSuccess)

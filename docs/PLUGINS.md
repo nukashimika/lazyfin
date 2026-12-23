@@ -10,7 +10,10 @@ lazyfin.on("start", function(e)
 end)
 ```
 
-| Event | Fields, besides `title` |
+Every event has `title` and, for anything from your library, `id`, `kind`, `name`, `user`, and where they apply
+`year`, `series`, `series_id`, `season` and `episode`.
+
+| Event | Other fields |
 |---|---|
 | `start` | `position`, `audio_only` |
 | `progress` (at most one a second of playback) | `position`, `duration`, `paused` |
@@ -23,6 +26,8 @@ end)
 | `lazyfin.player.pause(true or false)` | Pauses or resumes |
 | `lazyfin.player.seek(seconds)`, `seek_by(seconds)` | Jumps |
 | `lazyfin.player.stop()` | Stops playback |
+| `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`; `nil` if nothing |
+| `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
 
 Available: Lua's base, `string`, `table` and `math`. Not available: files,
@@ -61,13 +66,13 @@ JSON over the process's input and output.
   - [ ] next, previous, queue and playing a chosen item (these live in the interface)
 
 **Next: what the rest depends on**
-- [ ] A plugin can ask and get an answer (a result, or `nil` and an error)
-- [ ] The 2-second limit does not count time waiting on Lazyfin
-- [ ] Events carry user, media and series/episode ids
+- [x] A plugin can ask and get an answer (a result, or `nil` and an error)
+- [x] The 2-second limit does not count time waiting on Lazyfin
+- [x] Events carry user, media and series/episode ids
 
 **For complex plugins** (design these against a watch history and a subtitle search, on paper first)
 - [ ] Change data before it is used (`filter`), starting with subtitle lines
-- [ ] The current time
+- [x] The current time
 - [ ] Storage per plugin
 - [ ] List screens with search, posters and progress; prompts
 - [ ] Keys, commands and menu entries, shown in `?`
