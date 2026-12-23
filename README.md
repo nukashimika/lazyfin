@@ -15,11 +15,11 @@ On Arch and Artix: `ghc cabal-install pkgconf ffmpeg libass libpipewire sdl3 mpv
 and SDL 3.4.20; older versions are untried. SDL3 is used through a [patched](vendor/sdl3-hs/PATCHES.md) copy of the Haskell
 `sdl3` binding.
 
-mpv does the playing. The native engine is in development: `LAZYFIN_ENGINE=native` tries it.
+Lazyfin plays video itself. `LAZYFIN_ENGINE=mpv` uses mpv instead, which needs mpv installed.
 
     cabal run lazyfin               # your server
     cabal run lazyfin -- --demo     # no server; test clips go in ~/.cache/lazyfin (9 MB)
-    cabal run lazyfin -- --window   # play in mpv's own window instead
+    cabal run lazyfin -- --window   # play in a window of its own instead
 
 To keep Cabal's store and index inside the project, export `CABAL_DIR="$PWD/.cabal-home"` first.
 
@@ -39,7 +39,7 @@ The access token is saved in the XDG config directory (mode 0600); the password 
 
 ## mpv settings
 
-Lazyfin does **not** read your `mpv.conf`, scripts (including system ones such as `mpv-mpris`) or key bindings: a control socket, script or log file named there
+These apply with `LAZYFIN_ENGINE=mpv`. Lazyfin does **not** read your `mpv.conf`, scripts (including system ones such as `mpv-mpris`) or key bindings: a control socket, script or log file named there
 could hand your Jellyfin token to other programs or to the network. To pass a setting, use
 `LAZYFIN_MPV_ARGS`, for example `LAZYFIN_MPV_ARGS="--hwdec=auto-safe --audio-device=..."`.
 Don't pass `--include` with your whole `mpv.conf`; that brings the problem back.

@@ -48,7 +48,7 @@ up() {
   local bin
   bin=${BIN:-$(cd "$P" && export CABAL_DIR="$P/.cabal-home" && cabal build -v0 --builddir="$build" exe:lazyfin &&
     cabal list-bin -v0 --builddir="$build" exe:lazyfin | tail -1)} || exit 1
-  printf '#!/bin/sh\nexport XDG_CONFIG_HOME=%s LAZYFIN_MPV_ARGS="--loop-file=inf ${MPV_ARGS:---ao=null}"\n%s 2>%s/app.err; echo $? >%s/exit.code; sleep 3600\n' $d/cfg "$bin" $d $d >$d/run.sh
+  printf '#!/bin/sh\nexport XDG_CONFIG_HOME=%s LAZYFIN_ENGINE="${LAZYFIN_ENGINE:-mpv}" LAZYFIN_MPV_ARGS="--loop-file=inf ${MPV_ARGS:---ao=null}"\n%s 2>%s/app.err; echo $? >%s/exit.code; sleep 3600\n' $d/cfg "$bin" $d $d >$d/run.sh
   chmod +x $d/run.sh
   export LAZYFIN_E2E=1
   setsid Xvfb $DISPLAY -screen 0 1280x800x24 >$d/xvfb.log 2>&1 &

@@ -36,8 +36,8 @@ interface args = do
   if all (`elem` ["--demo", "--window"]) args then pure () else die "usage: lazyfin [--demo] [--window]"
   screen <- Graphics.detect >>= traverse Graphics.newScreen
   extra <- maybe [] words <$> lookupEnv "LAZYFIN_MPV_ARGS"
-  -- The native engine is opt-in until it is accepted.
-  native <- (== Just "native") <$> lookupEnv "LAZYFIN_ENGINE"
+  -- mpv stays as the way back until it is removed (N50).
+  native <- (/= Just "mpv") <$> lookupEnv "LAZYFIN_ENGINE"
   hardware <- (/= Just "no") <$> lookupEnv "LAZYFIN_HWDEC"
   silent <- (== Just "null") <$> lookupEnv "LAZYFIN_AUDIO" -- tests: no sound server
   let inside = if window then Nothing else screen
