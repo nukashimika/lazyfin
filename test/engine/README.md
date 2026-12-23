@@ -25,7 +25,7 @@ server or any hardware. A test through the real server (`test/e2e`) must use `Nu
 `holds_player()` before unpausing, and end the player before unloading the sink. Anything else uses the engine's
 null output.
 
-    python3 -I test/engine/device.py            # speed, pause, seek; sink lost and found, server restart or hang (not in run.py)
+    python3 -I test/engine/device.py            # speed, pause, seek; server delay; sink lost and found, server restart or hang (not in run.py)
     python3 -I test/engine/multichannel.py      # which tone comes out of which speaker (not in run.py)
     LAZYFIN_ENGINE=native python3 -I test/e2e/av.py lazyfin     # N21 through the app; AUDIO_SHIFT=0.3 must fail
 

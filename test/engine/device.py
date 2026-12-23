@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Playback.Audio on real SDL3 output, which the null output cannot show: speed through play, pause and seek,
-a server with no sink, a sink that comes
-and goes, and a server that restarts or hangs. Silent: a private sound server with null sinks only.
+the delay the server adds, a server with
+no sink, a sink that comes and goes, and a server that restarts or hangs. Silent: a private sound server with null sinks only.
 
   device.py     exit 0: all passed"""
-import os, signal, sys, tempfile, time
+import os, signal, statistics, sys, tempfile, time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,6 +28,59 @@ def start(server, binary, media):
     player.listen(0.5)
     player.say("resume")
     return player
+
+
+# A sink that delays by DELAY seconds and says so, as Bluetooth does, in front of the null sink.
+DELAY = 1.5
+DELAYED = """context.modules = [
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  { name = libpipewire-module-filter-chain
+    args = {
+      filter.graph = {
+        nodes = [ { type = builtin name = l label = delay config = { "max-delay" = 2.0 "latency" = %(s)s } control = { "Delay (s)" = %(s)s } }
+                  { type = builtin name = r label = delay config = { "max-delay" = 2.0 "latency" = %(s)s } control = { "Delay (s)" = %(s)s } } ]
+        inputs = [ "l:In" "r:In" ]
+        outputs = [ "l:Out" "r:Out" ]
+      }
+      audio.channels = 2
+      audio.position = [ FL FR ]
+      capture.props = { node.name = delayed media.class = Audio/Sink priority.session = 5000 }
+      playback.props = { node.name = delayed_out target.object = silent node.passive = true node.dont-fallback = true }
+    }
+  }
+]
+"""
+
+
+def lag(binary, media, delayed):
+    """Seconds the position is behind the wall clock since the resume, on the plain or the delayed sink."""
+    with Server() as server:
+        server.add_sink("silent", ["FL", "FR"])
+        sink = "silent"
+        if delayed:
+            conf = os.path.join(server.dir, "delayed.conf")
+            with open(conf, "w") as f:
+                f.write(DELAYED % {"s": DELAY})
+            server.start("pipewire", "-c", conf)
+            sink = "delayed"
+            server.wait(lambda: sink in [p.get("node.name") for p in server.nodes().values()], "no delayed sink")
+        player = Player(server, binary, media)
+        server.wait(lambda: sink in server.playing_into(), f"the player is not on the {sink} sink; not unpausing")
+        player.listen(0.5)
+        resumed = time.time()
+        player.say("resume")
+        events = player.listen(8)
+        player.quit()
+        return statistics.median(float(e[0]) - resumed - float(e[2]) for e in events
+                                 if e[1] == "status" and e[3] == "False" and float(e[2]) > 2)
+
+
+def server_delay(binary, media):
+    """cbits/latency.c inside the player, where the process has a second PipeWire connection: its own."""
+    more = lag(binary, media, True) - lag(binary, media, False)
+    check(abs(more - DELAY) < 0.3, f"the position waits for a sink that declares {DELAY} s", f"{more:.2f} s more")
 
 
 def missing(events):
@@ -162,7 +215,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="lazyfin-device-") as tmp:
         media = os.path.join(tmp, "clip.mkv")
         clip(media, 90)
-        for case in (speed, no_sink, late_sink, unplugged, flapping, restarted, hung):
+        for case in (speed, server_delay, no_sink, late_sink, unplugged, flapping, restarted, hung):
             case(binary, media)
     print("FAILED: " + ", ".join(failed) if failed else "passed")
     return bool(failed)
