@@ -52,6 +52,7 @@ common shared
 library
   import:         shared
   hs-source-dirs: src
+  build-depends:  sdl2 >=2.5.6 && <2.6
   exposed-modules:
     Core.Queue
     Core.Session
@@ -92,7 +93,6 @@ library
     cbits/queue.c
     cbits/subtitle.c
     cbits/video.c
-    cbits/window.c
   include-dirs:   cbits
   cc-options:     -std=c11 -D_GNU_SOURCE -Wall -Wextra -pthread
   if flag(werror-c)
@@ -109,7 +109,6 @@ library
     , libpulse
     , libswresample
     , libswscale
-    , sdl2
 
 executable lazyfin
   import:         shared

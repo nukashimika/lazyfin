@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "..", "e2e"))
 from av import NullSink, clip
 
-LIBS = "libass libavcodec libavfilter libavformat libavutil libpulse libswresample libswscale sdl2".split()
+LIBS = "libass libavcodec libavfilter libavformat libavutil libpulse libswresample libswscale".split()
 
 
 def main():

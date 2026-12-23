@@ -63,3 +63,13 @@ Slow playback after pause with a real sound server. At start the offset is -24 m
 
 ### Incident: shared test rig
 `tui` ran `e2e down` after `up` was refused, stopping `qa`s control run (one phase lost, not needed again). Rule: only tear down a rig your own `up` started.
+
+## 2026-12-22: feature freeze, SDL migration (stakeholder directive)
+
+- Checkpoint b745857 (tag `sdl-migration-checkpoint`); baseline `scripts/ci.sh` 32/32 and 129/0. Plan in
+  `MIGRATION_PLAN.md`.
+- `graphics` moved the window to the Haskell `sdl2` library and deleted `cbits/window.c`. `graphics` reports
+  `scripts/ci.sh` passing. `qa` review pending.
+- `architect` found three window faults (overlap on a slow close, F when maximized, a dead window thread); `graphics`
+  fixed them. `devops` raised `sdl2` to 2.5.6.1. `qa` PASS; `main` reran `scripts/ci.sh` and audited. N64 done. Untested:
+  the closed-unexpectedly path, software renderer, queue auto-advance, Wayland, HiDPI, a real desktop. Freeze lifted.

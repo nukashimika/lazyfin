@@ -10,7 +10,7 @@ The native engine (in development, mpv still does playback) also needs, to build
 development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`),
 `libpulse`, `libass` and SDL2; on Arch and Artix that is `ffmpeg libpulse libass sdl2-compat pkgconf`. At run time it needs the same
 libraries and a PulseAudio server (or `pipewire-pulse`). Built against FFmpeg 9.1, libpulse 17.0, libass 0.17.5 and SDL2 2.32 (sdl2-compat);
-older versions are untried. The libraries are linked dynamically; a distributed binary must meet their licences
+older versions are untried. The window uses the Haskell `sdl2` package, a binding to the system SDL2. The libraries are linked dynamically; a distributed binary must meet their licences
 (FFmpeg is LGPL or GPL depending on how it was built).
 
     cabal run lazyfin               # your server

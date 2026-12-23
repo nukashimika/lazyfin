@@ -35,6 +35,6 @@ Story detail is in `PRODUCT_BACKLOG.md`.
 
 | Todo | In progress | Review | Done |
 |---|---|---|---|
-| | N02 (`audio`), N10 (`devops`) | N00 (`owner`), N11-N14, N34 (opt-in, not accepted) | N01, N41 |
+| | N02 (`audio`), N10 (`devops`) | N00 (`owner`), N11-N14, N34 (opt-in, not accepted) | N01, N41, N64 |
 
 Sprint totals wait for re-estimates from the new role owners.

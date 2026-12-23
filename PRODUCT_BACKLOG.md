@@ -85,6 +85,14 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N63 | Packaging and docs | devops | 1p | Todo | README lists build and run dependencies and drops mpv settings; limitations updated; FFmpeg and libass licence obligations noted |
 | N50 | As a user, I no longer need mpv installed | devops | 3p | Todo | `Playback.Mpv`, `Playback.Protocol`, `LAZYFIN_MPV_ARGS` and mpv-based tests removed; no playback process is spawned; clean build and demo on a PATH without mpv |
 
+## SDL migration (stakeholder directive)
+
+Feature work is frozen until this is Done. Plan: `MIGRATION_PLAN.md`; SDL2 only, the rest of `cbits/` is out of scope.
+
+| Id | Story | Owner | Pts | Status | Acceptance criteria |
+|---|---|---|---|---|---|
+| N64 | As a developer, I want `--window` written against the Haskell `sdl2` library instead of our C, so that the project has no SDL code of its own in C | graphics | 5p | Done | Reviewer `qa`. `scripts/ci.sh` passes; on a virtual display: open, picture, resize, pause, seek, fullscreen and back, `q`, close button and SIGTERM work, with a stopped report sent; an unopenable display ends in `Failed`; no `SDL_` call, `SDL.h` or pkg-config `sdl2` remains in the repository's code |
+
 ## Scope rulings (Scrum Master)
 
 - `--window` stays: it is the only video path without Kitty graphics (N36).

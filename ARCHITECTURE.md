@@ -9,7 +9,7 @@ nothing plays end to end yet.** [docs/DESIGN.md](docs/DESIGN.md) describes the m
 
 The engine is C (FFmpeg structs and threads are safer there than through hand-written bindings). Haskell
 (`Playback.Native`, a `StartPlayer`) **pulls**: C never calls into Haskell. Pictures go through the existing
-`Terminal.Graphics` kitty path; only `--window` uses a window of our own (SDL2).
+`Terminal.Graphics` kitty path; only `--window` uses a window of our own (SDL2, through the Haskell `sdl2` package).
 
 ```
           demux ──packets──> video queue ──> [Haskell pump: lf_video_next] ──> Graphics
@@ -167,8 +167,9 @@ unreadable subtitle (none). A damaged packet is skipped.
 
 ## Open decisions and risks
 
-- **`--window` stays** (N36): our own SDL2 window as another `Sink`, with its keys turned into player commands. The
-  playback interface does not change; the window's own calls get a header when N36 starts.
+- **`--window` stays** (N36): our own SDL2 window (`Playback.Window`, on the Haskell `sdl2` package) as another `Sink`, with its keys
+  turned into player commands. The
+  playback interface does not change. One bound thread owns SDL.
 - mpv does much silently that we must do or give up: HDR tone mapping, deinterlacing, rotation, broken timestamps.
 - A crash in C takes the whole TUI down: sanitizer runs on the fixtures.
 - VA-API decode can be tried on the render node, but smoothness on real screens cannot be judged on a virtual
