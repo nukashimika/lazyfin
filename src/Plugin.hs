@@ -44,6 +44,7 @@ import System.Process
 import System.Timeout (timeout)
 
 import Core.Types
+import UI.Browse (browseUpTo)
 import Jellyfin.Config (writePrivate)
 
 -- | Microseconds a plugin may take over one event before it is killed.
@@ -61,6 +62,7 @@ data Host = Host
   , current :: IORef (Maybe Player)
   , prepared :: IORef (Maybe (Text, [Pair])) -- ^ what was last asked for, by its URL
   , playback :: IORef (Maybe [Pair]) -- ^ what is playing, as of now
+  , signedIn :: IORef (Maybe (Backend, Incoming -> IO ())) -- ^ the library, and the way to the interface
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
   }
 
@@ -82,7 +84,7 @@ loadPlugins program args dir = do
   host <-
     Host dir (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
-      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
   scan host >>= writeIORef (loaded host)
   pure host
 
@@ -287,7 +289,51 @@ answer host plugin = \case
     pure $ object ["reply" .= fmap object now]
   other
     | Just key <- T.stripPrefix "secret:" other -> secret host plugin key
-    | otherwise -> pure $ object ["failure" .= ("unknown question " <> other)]
+    | otherwise ->
+        readIORef (signedIn host) >>= \case
+          Nothing -> pure $ object ["failure" .= ("not signed in" :: Text)]
+          Just (backend, emit) -> either (\why -> object ["failure" .= why]) (\v -> object ["reply" .= v]) <$> libraryCall backend emit other
+
+{- | A question about the library: its name, and after a colon what it is about.
+Nothing here carries an address or the token.
+-}
+libraryCall :: Backend -> (Incoming -> IO ()) -> Text -> IO (Either Text Value)
+libraryCall backend emit question = case verb of
+  "search" -> items (searchItems backend about)
+  "resume" -> items (resumeItems backend)
+  "next_up" -> items (nextUp backend)
+  "latest" -> items (latestItems backend)
+  "children" -> items (fmap (fmap pageItems) (browseUpTo backend (Children (ItemId about)) defaultQuery maxBound))
+  "libraries" ->
+    said (libraries backend) $ \found ->
+      toJSON
+        [ object ["id" .= i, "name" .= libraryName l, "kind" .= T.toLower (T.replace "Library" "" (T.pack (show (libraryKind l))))]
+        | l <- found
+        , let ItemId i = libraryId l
+        ]
+  "item" -> one (pure . Right . entry)
+  "play" -> one (\i -> Right (Bool True) <$ emit (IncomingPlay [i]))
+  "watched" -> done (setPlayed backend (ItemId about) True)
+  "unwatched" -> done (setPlayed backend (ItemId about) False)
+  "favorite" -> done (setFavorite backend (ItemId about) True)
+  "unfavorite" -> done (setFavorite backend (ItemId about) False)
+  _ -> pure (Left ("unknown question " <> verb))
+  where
+    (verb, about) = T.drop 1 <$> T.breakOn ":" question
+    said :: IO (Either ApiError a) -> (a -> Value) -> IO (Either Text Value)
+    said act shape = either (Left . T.pack . show) (Right . shape) <$> act
+    items act = said act (toJSON . map entry)
+    done act = said act (const (Bool True))
+    one act =
+      itemsById backend [ItemId about] >>= \case
+        Left e -> pure (Left (T.pack (show e)))
+        Right (found : _) -> act found
+        Right [] -> pure (Left "no such item")
+    entry i =
+      object $
+        describe i
+          ++ ["position" .= itemPosition i, "watched" .= itemPlayed i, "favorite" .= itemFavorite i]
+          ++ ["duration" .= d | Just d <- [itemRuntime i]]
 
 {- | The plugins' view of the library: what is being played, and by whom. Their
 messages arrive the way another device's would.
@@ -295,7 +341,10 @@ messages arrive the way another device's would.
 hookBackend :: Host -> Backend -> Backend
 hookBackend host backend =
   backend
-    { listenRemote = \emit -> onNotice host (emit . IncomingMessage) >> listenRemote backend emit
+    { listenRemote = \emit -> do
+        writeIORef (signedIn host) (Just (backend, emit))
+        onNotice host (emit . IncomingMessage)
+        listenRemote backend emit
     , preparePlayback = \item options -> do
         result <- preparePlayback backend item options
         for_ result $ \(request, _) -> do
@@ -684,6 +733,13 @@ prelude =
   \}\n\
   \local ask = __ask\n\
   \function lazyfin.player.state() return ask('state') end\n\
+  \local function about(verb) return function(x) return ask(verb .. ':' .. tostring(x)) end end\n\
+  \local function plain(verb) return function() return ask(verb) end end\n\
+  \local function flag(yes, no) return function(id, on) return ask((on and yes or no) .. ':' .. tostring(id)) end end\n\
+  \lazyfin.play = about('play')\n\
+  \lazyfin.library = { search = about('search'), children = about('children'), item = about('item'),\n\
+  \  resume = plain('resume'), next_up = plain('next_up'), latest = plain('latest'), libraries = plain('libraries'),\n\
+  \  set_watched = flag('watched', 'unwatched'), set_favorite = flag('favorite', 'unfavorite') }\n\
   \function lazyfin.secret(name) return ask('secret:' .. tostring(name)) end\n\
   \function __emit(event, data)\n\
   \  if event == 'timer' then\n\

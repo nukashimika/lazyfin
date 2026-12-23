@@ -47,6 +47,10 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.after(seconds, fn)`, `every(seconds, fn)`, `cancel(id)` | Timers, in seconds |
 | `lazyfin.json.encode(value)`, `decode(text)` | To and from JSON; `nil` and a message on failure. A table counting from 1 is an array, any other (an empty one too) an object; JSON `null` decodes to `nil` |
 | `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`; `nil` if nothing |
+| `lazyfin.library.search(text)`, `resume()`, `next_up()`, `latest()`, `children(id)` | Items: the event fields plus `position`, `duration`, `watched`, `favorite` |
+| `lazyfin.library.libraries()`, `item(id)` | The libraries (`id`, `name`, `kind`); one item |
+| `lazyfin.library.set_watched(id, on)`, `set_favorite(id, on)` | Changes them on the server |
+| `lazyfin.play(id)` | Plays an item, from where it was left |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
 
@@ -124,7 +128,7 @@ cannot be written this way.
   - [ ] the current subtitle line as text a plugin can show this way
   - [ ] without graphics, text only
   - [ ] redrawn on resize without asking the plugin
-- [ ] Library: search, browse, next up, play, mark watched
+- [x] Library: search, browse, next up, play, mark watched
 - [x] JSON
 - [x] Secret settings
 - [ ] Web requests, made by Lazyfin and never by the plugin:

@@ -119,6 +119,7 @@ mockBackendIn dir = do
           matching $ \i ->
             itemKind i `notElem` [Season, Channel, Program]
               && T.toCaseFold term `T.isInfixOf` T.toCaseFold (itemName i)
+      , itemsById = \ids -> matching ((`elem` ids) . itemId)
       , preparePlayback = \wanted options -> do
           -- Trailers and extras exist only in their item's details, as on a server.
           hidden <- concatMap ((\d -> detailTrailers d <> detailExtras d) . mockDetails) <$> items

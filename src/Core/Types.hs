@@ -354,6 +354,7 @@ data Backend = Backend
   , nextUp :: IO (Either ApiError [Item])
   , latestItems :: IO (Either ApiError [Item])
   , searchItems :: Text -> IO (Either ApiError [Item])
+  , itemsById :: [ItemId] -> IO (Either ApiError [Item]) -- ^ those that exist, in any order
   , preparePlayback :: Item -> PlayOptions -> IO (Either ApiError (PlayRequest, Reporter))
   }
 

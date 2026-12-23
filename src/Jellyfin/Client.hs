@@ -357,6 +357,7 @@ jellyfinBackend dir = do
           list
             "/Items"
             [("searchTerm", term), ("recursive", "true"), ("includeItemTypes", searchable), limit 100]
+      , itemsById = \ids -> list "/Items" [("ids", T.intercalate "," (map unId ids))]
       , preparePlayback = play
       }
   where

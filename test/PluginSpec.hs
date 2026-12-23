@@ -275,3 +275,29 @@ spec = describe "plugins" $ do
           \  if n == 2 then lazyfin.cancel(id) lazyfin.after(0.6, function() lazyfin.notify('end ' .. n) end) end\n\
           \end)\n"
     playing [("a.lua", script)] (\_ said _ -> replicateM 4 said `shouldReturn` ["after", "every 1", "every 2", "end 2"])
+
+  it "can search the library, mark items and play one" $ do
+    mock <- mockBackend
+    let script =
+          "lazyfin.after(0.2, function()\n\
+          \  local lib = lazyfin.library\n\
+          \  local found = lib.search('quiet frontier')\n\
+          \  local id = found[1].id\n\
+          \  lib.set_favorite(id, true)\n\
+          \  local nothing, why = lazyfin.play('nope')\n\
+          \  lazyfin.notify(lib.item(id).name .. ' ' .. tostring(lib.item(id).favorite) .. ' ' .. tostring(why))\n\
+          \  lazyfin.notify(#lib.libraries() > 0 and #lib.children(lib.libraries()[1].id) > 0 and 'listed' or 'empty')\n\
+          \  lazyfin.play(id)\n\
+          \end)\n"
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "a.lua") script
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      told <- newChan
+      let next = timeout 5000000 (readChan told) >>= maybe (fail "nothing came") pure
+      bracket (forkIO (listenRemote (hookBackend host mock) (writeChan told))) (\t -> killThread t >> closePlugins host) $ \_ -> do
+        next >>= (`shouldBe` IncomingMessage "A Quiet Frontier true no such item")
+        next >>= (`shouldBe` IncomingMessage "listed")
+        next >>= \case
+          IncomingPlay [item] -> itemName item `shouldBe` "A Quiet Frontier"
+          other -> expectationFailure (show other)
