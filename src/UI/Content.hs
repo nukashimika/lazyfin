@@ -215,6 +215,7 @@ row st width v (n, r) = case r of
      in rowLine lk width emphasis (if taken then gOn (g lk) else " ") (if remoteControllable s then mempty else rule) (remoteDevice s) note
   ControlRow c -> control st width emphasis c
   SettingRow s -> setting st width emphasis s
+  ActionRow a -> plain " " (clean (actionLabel a)) ""
   PluginRow p ->
     let state = case pluginState p of
           PluginOn -> "On"

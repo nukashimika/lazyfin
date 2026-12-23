@@ -21,4 +21,5 @@ Status: todo / doing / mock-tested / server-tested. A row is mock-tested only wh
 
 Core (lambda): contract, queue, report glue, wiring.
 
-"Mock-tested" covers fixtures, stubs, the mock backend and headless mpv on local media. No row is server-tested.
+"Mock-tested" covers fixtures, stubs, the mock backend, fake servers, and both players on local media with silent output.
+No row is server-tested in full. The project owner has played a film from their server on the native engine, with resume and seeking working.

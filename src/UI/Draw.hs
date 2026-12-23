@@ -232,6 +232,7 @@ hints st
         Just (DeviceRow _) -> [("enter", "Control"), ("m", "Message")]
         Just (SettingRow _) -> [("enter", "Change")]
         Just (PluginRow _) -> [("enter", "Change")]
+        Just (ActionRow _) -> [("enter", "Choose"), ("esc", "Back")]
         Just (PlayRow _) -> [("enter", "Play"), ("esc", "Back")]
         Just TranscodedRow -> [("enter", "Play"), ("esc", "Back")]
         Just (ChoiceRow _) -> [("enter", "Choose"), ("p", "Play"), ("esc", "Back")]

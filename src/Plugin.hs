@@ -80,6 +80,7 @@ data Host = Host
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
   , commands :: IORef [(Text, Text, Maybe Char)] -- ^ plugin, command, its key
   , offeredThemes :: IORef [(Text, PluginTheme)] -- ^ by plugin
+  , entries :: IORef [ItemAction] -- ^ for items' pages
   , repaint :: IORef (IO ()) -- ^ tells the interface that themes, keys or overlays changed
   , filtering :: IORef [Text] -- ^ the plugins that rewrite subtitle lines
   , rewrites :: IORef (Int, Map.Map Int (Text, MVar (Maybe Text))) -- ^ lines out with a plugin, by number
@@ -105,7 +106,7 @@ loadPlugins program args dir = do
   host <-
     Host dir net (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
-      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty) <*> newIORef []
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty) <*> newIORef []
   scan host >>= writeIORef (loaded host)
   pure host
 
@@ -204,6 +205,7 @@ retheme host f = atomicModifyIORef' (offeredThemes host) ((,()) . f) >> join (re
 withdraw :: Host -> (Text -> Bool) -> IO ()
 withdraw host gone = do
   atomicModifyIORef' (commands host) ((,()) . filter (\(p, _, _) -> not (gone p)))
+  atomicModifyIORef' (entries host) ((,()) . filter (not . gone . actionPlugin))
   atomicModifyIORef' (shownOverlays host) ((,()) . filter (not . gone . fst . fst))
   retheme host (filter (not . gone . fst))
 
@@ -247,12 +249,33 @@ plainId i = not (T.null i) && T.all (\c -> isAsciiLower c || isAsciiUpper c || i
 -- | Keys of the plugins that are running; of two claiming one, the first by name has it.
 keysNow :: Host -> IO [(Char, Text, Text)]
 keysNow host = do
-  plugins <- readIORef (loaded host)
-  live <- forM [(name l, r) | l <- plugins, Just r <- [running l]] $ \(plugin, r) ->
-    (\broken -> [plugin | not broken]) <$> readIORef (failed r)
+  live <- healthy host
   bound <- readIORef (commands host)
   pure . nubBy (\(a, _, _) (b, _, _) -> a == b) $
-    sortOn (\(_, p, _) -> p) [(k, p, c) | (p, c, Just k) <- bound, p `elem` concat live]
+    sortOn (\(_, p, _) -> p) [(k, p, c) | (p, c, Just k) <- bound, p `elem` live]
+
+-- | The plugins that are running and have not failed.
+healthy :: Host -> IO [Text]
+healthy host = do
+  plugins <- readIORef (loaded host)
+  fmap concat . forM [(name l, r) | l <- plugins, Just r <- [running l]] $ \(plugin, r) ->
+    (\broken -> [plugin | not broken]) <$> readIORef (failed r)
+
+-- | Take a plugin's entry for items' pages, as the prelude words it.
+offerAction :: Host -> Text -> Value -> IO ()
+offerAction host plugin raw = case parseEither worded raw of
+  Left why -> notify host ("Plugin " <> plugin <> ": " <> T.pack why)
+  Right new ->
+    atomicModifyIORef' (entries host) $ \all' ->
+      ([a | a <- all', (actionPlugin a, actionLabel a) /= (plugin, actionLabel new)] ++ [new], ())
+  where
+    worded = withObject "item command" $ \o -> do
+      label <- o .: "label"
+      when (T.null label || T.length label > 64) $ fail "an item command's name is 1 to 64 characters"
+      kinds <- o .:? "kinds" .!= []
+      for_ (filter (`notElem` known) kinds) $ \k -> fail ("no such kind of item: " <> T.unpack k)
+      pure (ItemAction plugin label kinds)
+    known = T.words "movie series season episode video folder boxset trailer musicartist musicalbum song playlist channel program recording otherkind"
 
 -- | Take a plugin's command; a key it cannot have is said, and the command stays without.
 offer :: Host -> Text -> Text -> Maybe Text -> IO ()
@@ -394,6 +417,12 @@ interfaceHooks host =
     , reloadPlugins = reload host
     , listThemes = nubBy (\a b -> themeName a == themeName b) . map snd <$> readIORef (offeredThemes host)
     , commandKeys = keysNow host
+    , itemActions = do
+        live <- healthy host
+        sortOn actionPlugin . filter ((`elem` live) . actionPlugin) <$> readIORef (entries host)
+    , runAction = \a account item ->
+        tellPlugin host (actionPlugin a) "action" $
+          ["label" .= actionLabel a, "item" .= object (("title" .= itemName item) : itemEntry item ++ ["user" .= accountUser u | Just u <- [account]])]
     , watchOffers = \changed -> writeIORef (repaint host) changed >> changed
     , listOverlays = map snd <$> readIORef (shownOverlays host)
     , pickedText = \(plugin, number) from to text ->
@@ -487,6 +516,7 @@ serve host plugin program args broken inbox =
         case parseEither (overlaid plugin) raw of
           Left why -> notify host ("Plugin " <> plugin <> ": " <> T.pack (fromMaybe why (stripPrefix "Error in $: " why)))
           Right (number, o) -> reoverlay host (plugin, number) o
+      for_ (field said "item_command" >>= decodeStrict . encodeUtf8) (offerAction host plugin)
       for_ (field said "register") $ \c -> offer host plugin c (field said "key")
       for_ (field said "ui" >>= decodeStrict . encodeUtf8 >>= parseMaybe asked') $ \(ident, what) ->
         readIORef (signedIn host) >>= mapM_ (\(_, emit) -> emit (IncomingAsk plugin ident what))
@@ -925,6 +955,7 @@ setUp stored ask moving = do
       [Just c, key] -> Lua.liftIO (tell (["register" .= c] ++ ["key" .= k | Just k <- [key]]))
       _ -> pure ()
   register "__overlay" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["overlay" .= decodeUtf8Lenient raw]))
+  register "__item_command" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["item_command" .= decodeUtf8Lenient raw]))
   register "__theme" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["theme" .= decodeUtf8Lenient raw]))
   register "__filter" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["filter" .= decodeUtf8Lenient raw]))
   register "__filtered" $ do
@@ -1109,7 +1140,17 @@ prelude =
   \  filters[#filters + 1] = fn\n\
   \  offer_filter(what)\n\
   \end\n\
+  \local offer_action, item_commands = __item_command, {}\n\
+  \function lazyfin.item_command(name, fn, kinds)\n\
+  \  item_commands[name] = fn\n\
+  \  if kinds and #kinds == 0 then kinds = nil end\n\
+  \  offer_action(assert(encode({ label = name, kinds = kinds })))\n\
+  \end\n\
   \function __emit(event, data)\n\
+  \  if event == 'action' then\n\
+  \    if item_commands[data.label] then return item_commands[data.label](data.item) end\n\
+  \    return\n\
+  \  end\n\
   \  if event == 'filter' then\n\
   \    local text = data.line.text\n\
   \    for _, fn in ipairs(filters) do\n\
@@ -1153,5 +1194,5 @@ prelude =
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
   \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
-  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme, __moving, __filter, __filtered, __overlay = nil\n"
+  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme, __moving, __filter, __filtered, __overlay, __item_command = nil\n"
   <> webPrelude

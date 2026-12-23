@@ -49,19 +49,23 @@ One table (`UI.Keys`) drives dispatch, key bar and help.
 | `/` `H` `Q` `D` `S` | Search, Home, Now playing, Devices, Settings |
 | `space` `[` `]` `{` `}` | pause, seek -10 s, +30 s, -1 min, +1 min |
 | `n` `N` `s` | next, previous, stop |
+| `f` (video view) | hide or show the controls |
 | `c` | subtitles on/off |
 | `a` `C` `b` `z` | audio, subtitle, chapter, speed popups |
 | `<` `>` `,` `.` | slower, faster, previous chapter, next chapter |
 | `-` `+` `m` | volume down, up, mute (on a device row `m` sends a message) |
 | `d` `x` | remove from queue, shuffle |
+| `O` | select words in a plugin's overlay, when one offers it |
 | `T` `X` | cycle theme, sign out (confirm popup) |
-| `?` / `q` | help / quit |
+| `?` / `q` `^c` | help / quit |
+
+A key Lazyfin has no use for may run a plugin's command ([PLUGINS.md](PLUGINS.md)); help lists those under Plugins.
 
 In a poster grid `h` `j` `k` `l` and arrows move between tiles; `h` on the first column goes out; `enter` opens or plays, `i` shows details.
 
 Playback keys work everywhere while something plays and are inert otherwise. With a device as target they act on it, except in the video view, where they always act on the video shown.
 
-In the video view `f` hides the controls; a notice still takes one row. Music starting closes the view. `s` also stops a player that is still starting.
+In the video view `enter` pauses, `j` `k` `↑` `↓` set volume, `h` `l` `←` `→` seek and `esc` `q` leave. `f` hides the controls; a notice still takes one row. Music starting closes the view. `s` also stops a player that is still starting.
 
 In the video view `n` and `p` (or `N`) change episode and stay there; `Q` opens the queue with the cursor on the playing entry, `v` returns to the video. Skip and queue appear among the video keys only when there is a queue.
 
@@ -81,6 +85,8 @@ Width W, height H. Regions are separated by a one-cell rule `│` in *faint*. No
 | < 56 | drawer: 18, only while focused | none | preview strip if body >= 22 |
 
 Top to bottom: body; player line (only while something plays and Now playing is not shown); key bar. A notice replaces the key bar until the next key or 4 s; errors stay until the next key.
+
+**Warning:** with no working audio device, a banner in *alarm* takes the top row.
 
 **Preview strip:** faint `─` rule, small poster, title, meta, progress, first overview line. No focus. Not under a grid.
 
@@ -112,18 +118,20 @@ Left: title or crumb `Shows › Northern Line › Season 1`, bold; drop leading 
 
 `enter Play  i Details  * Favorite  w Watched  o Sort  f Filter            ? Keys`
 
-Key *accent bold*, label *muted* and capitalised. Only keys that do something for the selection, at most 6, dropped from the right until they fit; `? Keys` stays at the far right. No arrows or `tab`.
+Key *accent bold*, label *muted* and capitalised. Only keys that do something for the selection, at most 6, dropped from the right until they fit; `? Keys` stays at the far right. While an overlay has words to pick, `O Select text` comes first. No arrows or `tab`.
 
 | Context | Pairs, in priority order |
 |---|---|
 | sidebar | `/` Search |
 | playable item | `enter` Play/Resume, `P` From start, `i` Details, `e` Queue, `*` Favorite, `w` Watched |
 | container | `p` Play all, `*` Favorite, `w` Watched, `o` Sort, `f` Filter |
-| Now playing | `space` Pause, `[ ]` Seek, `s` Stop, `n` Next |
-| queue row | `d` Remove, `x` Shuffle, `R` Repeat |
+| channel | `enter` Watch, `l` Guide, `*` Favorite |
+| Now playing | `enter` Change, `space` Pause, `[ ]` Seek, `s` Stop, `n` Next; `v` Watch first while a video plays |
+| queue row | `enter` Play, `d` Remove, `x` Shuffle, `R` Repeat |
 | guide row | `R` Record / Cancel |
 | device row | `enter` Control, `m` Message |
-| popup | `enter` Choose, `esc` Close |
+| plugin entry on an item's page | `enter` Choose, `esc` Back |
+| popup | `enter` Choose, `/` Search where there is one, its own keys, `esc` Close |
 
 ## 4. Rows and tiles
 
@@ -137,7 +145,7 @@ Key *accent bold*, label *muted* and capitalised. Only keys that do something fo
 - Continue watching: meta is an 8-cell progress bar and time left in a fixed 11-cell field, so bars line up.
 - Section headings *bold*, one blank row above, never selectable. Keep 2 rows of context around the cursor.
 
-**Poster grid** (films, shows, seasons, box sets, albums; true colour, not ASCII, at least 3 columns): art 14x10, 12x9 or 10x7 cells by available height; 2 cells between; under it title on up to 2 lines, then state glyph and year *muted*. A blank row separates tile rows when it does not cost a visible row. The focus bar covers the title lines and a `▌` runs down the left of the art; unfocused, `›`.
+**Poster grid** (films, shows, seasons, box sets, albums; where posters are drawn (§10), at least 3 columns): art 14x10, 12x9 or 10x7 cells by available height; 2 cells between; under it title on up to 2 lines, then state glyph and year *muted*. A blank row separates tile rows when it does not cost a visible row. The focus bar covers the title lines and a `▌` runs down the left of the art; unfocused, `›`.
 
 ## 5. Panel (preview)
 
@@ -185,7 +193,7 @@ Spans content and panel; sidebar stays. Art in a fixed left column, everything e
                   Ann Lee                       Mara
 ```
 
-Text at most 72 cells wide, overview at most 6 lines. Only actions that apply. `Audio`, `Subtitles`, `Chapters` show the current value and open a popup.
+Text at most 72 cells wide, overview at most 6 lines. Only actions that apply. `Audio`, `Subtitles`, `Chapters` show the current value and open a popup. Plugins' entries for the item's kind follow them, after a blank row, before Trailers.
 
 ### Search
 
@@ -203,31 +211,47 @@ Destination; opens by itself when the user starts video (not for music, not on a
 
           41:02  ━━━━━━━━━━━━●──────────────  2:00:14
 
-          ▶ Playing   Direct play   Volume 80%
+          ▶ Playing   Volume 80%
 
          ▌Audio       English                        a
           Subtitles   Off                            c
-          Chapter     The harbour                    C
+          Chapter     The harbour                    b
 
  Queue 2 / 8                                Repeat all
    ✓ Paper Lanterns                              2h 4m
    ▶ Northern Line · Stop 2                      S1 E2
 ```
 
-Speed shows only when not 1, volume only when not 100 %, so the state line never wraps. Key letters *muted*. The queue scrolls; `enter` jumps; omitted for a single item. Live or unknown duration: `Live` instead of the bar. Nothing playing: `Nothing playing`.
+The play method is not shown. Speed shows only when not 1, volume only when not 100 % (`Muted` at 0); the state line wraps if it must. Key letters *muted*. The queue scrolls; `enter` jumps; omitted for a single item. Live or unknown duration: `Live` instead of the bar. Nothing playing: `Nothing playing`.
 
 ### Player line
 
 `▶ Paper Lanterns   ━━━━━━──────────────   41:02 / 2:00:14`
-Glyph *accent*; speed only when not 1; `Transcoding` only when transcoding. Device target: `▶ Living room TV: Title`.
+Glyph *accent*; speed only when not 1; no bar under 70 columns. Device target: `▶ Living room TV: Title`.
 
-### Popups (sort, filter, audio, subtitles, speed, chapters, playlist, device, confirm, message, help)
+### Video view
+
+The video takes the screen, with the player line and one row of keys or a notice under it. A list (audio, subtitles, speed, chapters) opens under the video, a third of the height at most.
+
+### Plugin overlays
+
+A box of text, a poster or both, placed at a corner, an edge or the centre of the video, or of the page above the bars. Boxes with the same place stack, a line apart; what does not fit is cut off. Text wraps. A poster needs real images and is left out elsewhere. Menus, prompts and help are drawn over overlays. They take no keys, and are not shown in the `--window` window.
+
+Where a plugin offers it, `O` puts the cursor on a word: `tab` `shift-tab` next and previous, `v` begins or drops a range, `enter` hands the words to the plugin, `esc` ends. Other keys act as usual. In Chinese and Japanese each character counts as a word. A range stays in one overlay.
+
+Rewritten subtitle lines look like any other line.
+
+### Popups (sort, filter, audio, subtitles, speed, chapters, playlist, device, settings choices, plugins, confirm, message, help)
 
 Centred, rounded border in *muted*, title in the top edge, width min(48, W-4), height to content up to H-4, then scrolls. Single choice: `●` current, `enter` applies and closes. Toggle lists (filters, genres): `enter`/`space` toggles, applies live, stays open. Choosing the current sort reverses it. Sign out confirms, cursor on Cancel. Help: width min(76, W-2), two columns (one under W 70), permission-filtered, `j` `k` scroll.
 
+A text prompt is a field with `enter` Send and `esc` Cancel; a secret is masked and `enter` saves it.
+
+A plugin's list narrows as you type after `/`, matching title or detail; `esc` clears before it closes. It may bind its own keys, and in a terminal with real images, at 70x16 or more, it shows the selected row's poster beside the rows.
+
 ### Settings, Devices
 
-Settings: `Label   value` rows under *bold* headings Playback, Language, Display, Account (user, server, version, Sign out); `enter` toggles or opens a popup. No panel.
+Settings: `Label   value` rows under *bold* headings Playback (autoplay, speed, audio delay, max bitrate if it can transcode), Language, Display (theme, ASCII only), Plugins (each with On, Off or Failed, then Reload; only with plugins installed), Account (user, server, version, Sign out); `enter` toggles or opens a popup. No panel.
 
 Devices: device, `client · user`, now playing *muted*; `enter` takes or releases control; uncontrollable ones *faint* with `view only`.
 
@@ -272,7 +296,7 @@ The focus bar is reverse video where there is no colour.
 
 ## 8. Themes
 
-`prefTheme`: 0 **Dusk**, 1 **Terminal**, 2 **High contrast**, 3 **Mono**. `NO_COLOR` forces Mono. Dusk paints every cell, padding and unused space included, with *bg*.
+`prefTheme`: 0 **Dusk**, 1 **Terminal**, 2 **High contrast**, 3 **Mono**, then any a plugin offers (what it leaves out looks as in Mono; without 256 colours the built-in choice applies). `NO_COLOR` forces Mono. Dusk paints every cell, padding and unused space included, with *bg*.
 
 | Role | Use | Dusk | Terminal (ANSI) | High contrast | Mono |
 |---|---|---|---|---|---|
@@ -283,6 +307,9 @@ The focus bar is reverse video where there is no colour.
 | accent | keys, progress, active destination | `#e5b567` | yellow | bright yellow | bold |
 | danger | errors | `#f7768e` | red | bright red | bold |
 | selection | focus bar | `#16161e` on `#e5b567`, bold | black on yellow, bold | black on bright yellow, bold | reverse, bold |
+| alarm | warning banner | white on `#c01c28`, bold | bright white on red | bright white on red | reverse, bold |
+| card | plugin overlays | `#d8d8e2` on `#232330` | bright white on bright black | black on white | reverse |
+| marked | words selected in an overlay | as selection | black on yellow, bold | black on bright yellow, bold | reverse, underlined |
 | surface | fields, popups, placeholders | bg `#232330` | default | black | default |
 
 Depth: `COLORTERM` `truecolor`/`24bit` → exact values; else `TERM` with `256color` → nearest; else Dusk behaves as Terminal. Bold and dim never carry state alone.
@@ -303,16 +330,18 @@ All one column wide.
 | popup border | `╭╮╰╯─│` | `+ - \|` |
 | crumb, more, ellipsis, separator | `›` `›` `…` `·` | `>` `>` `~` `-` |
 | sort | `↑` `↓` | `^` `v` |
+| speed | `×` | `x` |
+| video progress head, big digits | `●` `█` | `o` `#` |
 | password mask | `•` | `*` |
 
 ASCII mode replaces every non-ASCII character in server text too.
 
 ## 10. Posters
 
-Half blocks: `▀` with fg the upper pixel, bg the lower; request `poster id w (2*h)` and centre the result. Panel: up to min(18, 40 % of body) rows, width 4/3 of that; omitted under 8 rows. Detail/Now playing: up to 24x18. Only visible items are requested, a few at a time, and cached. Loading or none: a *surface* box of the same size with the first letter centred.
+Real images where the terminal has Kitty placeholders (Ghostty, kitty), asked for at the cells' own resolution. Elsewhere half blocks: `▀` with fg the upper pixel, bg the lower; request `poster id w (2*h)` and centre the result. Panel: up to min(18, 40 % of body) rows, width 4/3 of that; omitted under 8 rows. Detail/Now playing: up to 24x18. Visible items are requested first, then those likely to be shown next, a few at a time, and cached. Loading or none: a *surface* box of the same size with the first letter centred.
 
-**Text-only** (Terminal-depth, Mono, ASCII, NO_COLOR): no boxes; grids become lists; detail and panel start with the title.
+**Text-only** (fewer than 256 colours, Mono, ASCII, NO_COLOR): no boxes; grids become lists; detail and panel start with the title.
 
 ## 11. Code map
 
-`UI.Layout` (geometry shared by drawing, scrolling and poster loading), `UI.Widgets` (row, bar, poster, placeholder, dialog, key hints, centred message), `UI.Content` (content, detail), `UI.Draw` (shell, popups), `UI.SignInView`, `UI.Keys`, `UI.Theme`.
+`UI.App` (start-up, key dispatch), `UI.State`, `UI.Model` (places, rows, pure transitions), `UI.Browse` (loading), `UI.Play`, `UI.Menus`, `UI.Layout` (geometry shared by drawing, scrolling and poster loading), `UI.Widgets` (row, bar, poster, placeholder, dialog, key hints, centred message), `UI.Content` (content, detail), `UI.Draw` (shell, popups), `UI.Overlay` (plugin overlays, word picking), `UI.SignIn`, `UI.SignInView`, `UI.Keys`, `UI.Theme`, `UI.Base`.

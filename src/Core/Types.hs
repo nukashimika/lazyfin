@@ -417,6 +417,14 @@ data Overlay = Overlay
   }
   deriving stock (Eq, Show)
 
+-- | An entry a plugin puts on an item's page.
+data ItemAction = ItemAction
+  { actionPlugin :: Text
+  , actionLabel :: Text
+  , actionKinds :: [Text] -- ^ lower case; none: every kind
+  }
+  deriving stock (Eq, Show)
+
 data Plugins = Plugins
   { listPlugins :: IO [PluginInfo]
   , listThemes :: IO [PluginTheme]
@@ -424,6 +432,8 @@ data Plugins = Plugins
   , watchOffers :: IO () -> IO () -- ^ runs it now and whenever themes, keys or overlays change
   , listOverlays :: IO [Overlay] -- ^ oldest first
   , pickedText :: (Text, Int) -> Int -> Int -> Text -> IO () -- ^ overlay, first and last word from 0, the text
+  , itemActions :: IO [ItemAction]
+  , runAction :: ItemAction -> Maybe Account -> Item -> IO ()
   , enablePlugin :: Text -> Bool -> IO () -- ^ remembered; may wait for the plugin to stop
   , reloadPlugins :: IO () -- ^ read the folder again; may wait likewise
   , setSecret :: Text -> Text -> Secret -> IO (Either Text ()) -- ^ plugin, name; empty forgets it

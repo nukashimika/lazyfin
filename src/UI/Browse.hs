@@ -99,8 +99,9 @@ request env v = case vPlace v of
   PLatest -> items (latestItems (backend env))
   PDetails item -> do
     c <- gets caps
+    actions <- liftIO (itemActions (plugins env))
     fetch (details (backend env) (itemId item)) $ \d view ->
-      let rows = detailRows c item d
+      let rows = detailRows c actions item d
        in setRows rows (length rows) view{vDetails = Just d}
   PDevices -> fetch (remoteSessions (backend env)) $ \ss -> setRows (map DeviceRow ss) (length ss)
   PSettings -> do

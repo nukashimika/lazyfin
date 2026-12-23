@@ -331,6 +331,40 @@ spec = describe "plugins" $ do
           IncomingPlay [item] -> itemName item `shouldBe` "A Quiet Frontier"
           other -> expectationFailure (show other)
 
+  it "runs the example watchlist from an item's page to its list" $
+    withExample "watchlist" $ \host next told -> do
+      mock <- mockBackend
+      item : _ <- either (fail . show) pure =<< resumeItems mock
+      let hooks = interfaceHooks host
+      [add] <- itemActions hooks
+      (actionLabel add, actionKinds add) `shouldBe` ("Add to watchlist", ["movie", "episode"])
+      commandKeys hooks `shouldReturn` [('W', "watchlist", "Watchlist")]
+      runAction hooks add Nothing item
+      next `shouldReturn` (itemName item <> " is on the watchlist")
+      runCommand hooks "watchlist" "Watchlist"
+      IncomingAsk _ ident (AskList _ [(title, _, art)] keys) <- told
+      (title, art, keys) `shouldBe` (itemName item, Just (itemId item), [('d', "Remove")])
+      chose hooks "watchlist" ident 0 Nothing
+      told >>= \case
+        IncomingPlay [played] -> itemId played `shouldBe` itemId item
+        other -> expectationFailure (show other)
+      chose hooks "watchlist" ident 0 (Just 'd')
+      next `shouldReturn` "Watchlist: nothing there"
+
+  it "runs the example sleep timer" $
+    withExample "sleep" $ \host next told -> do
+      let hooks = interfaceHooks host
+      runCommand hooks "sleep" "Sleep timer"
+      IncomingAsk _ ident (AskList _ rows _) <- told
+      length rows `shouldBe` 6
+      chose hooks "sleep" ident 0 Nothing
+      next `shouldReturn` "Pausing in 15 minutes"
+      runCommand hooks "sleep" "Sleep timer"
+      IncomingAsk _ again (AskList _ ((_, note, _) : _) _) <- told
+      note `shouldBe` "last"
+      chose hooks "sleep" again 5 Nothing
+      next `shouldReturn` "Sleep timer off"
+
   it "runs the example history plugin" $ do
     script <- readFile "examples/plugins/history.lua"
     bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
@@ -511,3 +545,26 @@ spec = describe "plugins" $ do
       IncomingNext -> "next"
       IncomingPrevious -> "previous"
       other -> show other
+
+-- | Load one of examples/plugins with its own data folder, signed in to the mock:
+-- its notices, and what else it sends the interface.
+withExample :: String -> (Host -> IO Text -> IO Incoming -> IO a) -> IO a
+withExample which body = do
+  script <- readFile ("examples/plugins/" <> which <> ".lua")
+  mock <- mockBackend
+  bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+    writeFile (dir </> (which <> ".lua")) script
+    old <- lookupEnv "XDG_DATA_HOME"
+    setEnv "XDG_DATA_HOME" dir
+    flip finally (maybe (unsetEnv "XDG_DATA_HOME") (setEnv "XDG_DATA_HOME") old) $ do
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      said <- newChan
+      sent <- newChan
+      let next chan = timeout 5000000 (readChan chan) >>= maybe (fail "nothing came") pure
+          listen = listenRemote (hookBackend host mock) $ \case
+            IncomingMessage t -> writeChan said t
+            other -> writeChan sent other
+      bracket (forkIO listen) (\t -> killThread t >> closePlugins host) $ \_ -> do
+        threadDelay 500000
+        body host (next said) (next sent)

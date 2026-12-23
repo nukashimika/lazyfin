@@ -62,6 +62,7 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.web{url, method, headers, body, retry}` | A request to one of the plugin's [sites](#web-requests): `status`, `headers`, `body` |
 | `lazyfin.rest(base, headers)` | A client for an API at `base`: see [Web requests](#web-requests) |
 | `lazyfin.filter("subtitle.line", fn)` | Rewrites [subtitle lines](#rewriting-subtitle-lines) before they show |
+| `lazyfin.item_command(name, fn, kinds)` | An entry on the page of an item (`i`), of those `kinds` or of every kind; `fn` gets the item, as `library.item` gives it |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
 
@@ -193,7 +194,7 @@ lazyfin.list("History", {
 The same style for `prompt`, `confirm` and `overlay`. A lower layer of state and events only if a real plugin
 cannot be written this way.
 
-`examples/plugins/history.lua` is a working example.
+`examples/plugins/` has working examples: `history.lua`, `watchlist.lua` and `sleep.lua`.
 
 ## To do
 
@@ -234,7 +235,7 @@ cannot be written this way.
 - [x] Search in plugin lists (`/`)
 - [x] Poster of the highlighted row in plugin lists
 - [x] Keys and commands, shown in `?`
-- [ ] Menu entries on items
+- [x] Menu entries on items (on the item's page)
 - [x] Overlays of text and images over menus and video, drawn by Lazyfin:
   - [x] test that they layer cleanly over video (they do; video must be drawn below text backgrounds)
   - [x] they take no keyboard input unless the plugin marks text selectable

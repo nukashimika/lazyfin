@@ -98,6 +98,7 @@ data Row
   | ControlRow Control
   | SettingRow Setting
   | PluginRow PluginInfo
+  | ActionRow ItemAction
   | InfoRow Text Text -- ^ label and value; nothing to do with it
   deriving stock (Eq, Show)
 
@@ -172,6 +173,7 @@ rowKey = \case
   ControlRow c -> Just ("control" <> tshow c)
   SettingRow c -> Just ("setting" <> tshow c)
   PluginRow p -> Just ("plugin" <> pluginName p)
+  ActionRow a -> Just ("action" <> actionPlugin a <> " " <> actionLabel a)
   ItemRow i -> Just (ident (itemId i))
   NavRow t _ -> Just t
   PlayRow s -> Just ("play" <> tshow s)
@@ -327,13 +329,14 @@ scrollFor height n at top = max 0 (min (n - height) (max lowest (min highest top
     lowest = at - height + 1 + margin
     highest = at - margin
 
-detailRows :: Capabilities -> Item -> Details -> [Row]
-detailRows caps item d =
+detailRows :: Capabilities -> [ItemAction] -> Item -> Details -> [Row]
+detailRows caps actions item d =
   concat
     [ [PlayRow (itemPosition item) | playable (itemKind item), itemPosition item > 0]
     , [PlayRow 0 | playable (itemKind item)]
     , [TranscodedRow | playable (itemKind item), canTranscode caps]
     , if null choices then [] else Gap : map ChoiceRow choices
+    , if null offered then [] else Gap : map ActionRow offered
     , section "Trailers" (map ItemRow (detailTrailers d))
     , section "Extras" (map ItemRow (detailExtras d))
     , section "Cast" (map PersonRow (detailPeople d))
@@ -341,6 +344,7 @@ detailRows caps item d =
   where
     section _ [] = []
     section title rows = Gap : Heading title : rows
+    offered = [a | a <- actions, null (actionKinds a) || T.toLower (tshow (itemKind item)) `elem` actionKinds a]
     has k = any ((== k) . streamKind) (detailStreams d)
     choices = [CAudio | has AudioTrack] <> [CSubtitles | has SubtitleTrack] <> [CChapters | not (null (detailChapters d))]
 

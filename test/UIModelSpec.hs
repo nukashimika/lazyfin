@@ -78,7 +78,7 @@ spec = do
 
   describe "details" $ do
     let d = Details [] [Chapter "One" 0] [stream 1 AudioTrack True, stream 2 SubtitleTrack False] [] []
-        rows caps = detailRows caps (movie "a"){itemPosition = 60} d
+        rows caps = detailRows caps [] (movie "a"){itemPosition = 60} d
         stream n k def = MediaStream n k "s" Nothing def
     it "offers resume, play, and one line each for audio, subtitles and chapters" $
       rows allowed `shouldSatisfy` \r -> all (`elem` r) [PlayRow 60, PlayRow 0, ChoiceRow CAudio, ChoiceRow CSubtitles, ChoiceRow CChapters]

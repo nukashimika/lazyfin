@@ -494,6 +494,9 @@ activate env enter =
     PlayRow from -> forM_ (subject v) $ playOne env (vOptions v) False . (\i -> i{itemPosition = from})
     TranscodedRow -> forM_ (subject v) $ playOne env (vOptions v){optForceTranscode = True} False
     ChoiceRow c -> choiceMenu env v c
+    ActionRow a -> forM_ (subject v) $ \i -> do
+      who <- gets account
+      background env (runAction (plugins env) a who i) (\() -> pure ())
     QueueRow n _ _ -> jumpTo env n
     _ -> pure ())
   where
