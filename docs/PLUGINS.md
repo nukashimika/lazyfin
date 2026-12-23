@@ -73,7 +73,9 @@ JSON over the process's input and output.
 - [ ] Keys, commands and menu entries, shown in `?`
 - [ ] Overlays of text and images over menus and video, drawn by Lazyfin:
   - [ ] test that they layer cleanly over video (the unknown)
-  - [ ] they take no keyboard input
+  - [ ] they take no keyboard input unless the plugin marks text selectable
+  - [ ] selectable text: a key enters, Tab and Shift-Tab move, Enter picks (also a range), Esc leaves; Esc and quit stay Lazyfin's
+  - [ ] the current subtitle line as text a plugin can show this way
   - [ ] without graphics, text only
   - [ ] redrawn on resize without asking the plugin
 - [ ] Library: search, browse, next up, play, mark watched
