@@ -1,6 +1,6 @@
 # Lazyfin
 
-Keyboard-first Jellyfin client for the terminal. Haskell, Brick, mpv and an FFmpeg engine of its own.
+Keyboard-first Jellyfin client for the terminal. Haskell, Brick and its own FFmpeg player.
 
 ## Run
 
@@ -9,13 +9,13 @@ Needs Ghostty or kitty, and:
 | To | Install |
 |---|---|
 | build | GHC 9.10, Cabal, a C compiler, `pkg-config`, and the development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`), `libass`, `libpipewire` and SDL3 (3.3 or later) |
-| run | mpv built with the `kitty` video output, the libraries above, and PipeWire, PulseAudio or ALSA |
+| run | the libraries above, and PipeWire, PulseAudio or ALSA |
 
-On Arch and Artix: `ghc cabal-install pkgconf ffmpeg libass libpipewire sdl3 mpv`. Built against FFmpeg 9.1, libass 0.17.5
+On Arch and Artix: `ghc cabal-install pkgconf ffmpeg libass libpipewire sdl3`. Built against FFmpeg 9.1, libass 0.17.5
 and SDL 3.4.20; older versions are untried. SDL3 is used through a [patched](vendor/sdl3-hs/PATCHES.md) copy of the Haskell
 `sdl3` binding.
 
-Lazyfin plays video itself. `LAZYFIN_ENGINE=mpv` uses mpv instead, which needs mpv installed.
+Lazyfin plays video itself. `LAZYFIN_ENGINE=mpv` uses mpv instead, which needs mpv with the `kitty` video output.
 
     cabal run lazyfin               # your server
     cabal run lazyfin -- --demo     # no server; test clips go in ~/.cache/lazyfin (9 MB)
@@ -87,17 +87,18 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 
 ## Known limitations
 
-- Never run against a real Jellyfin server. See [the feature matrix](docs/FEATURES.md).
+- Used against one real Jellyfin server so far; most testing is against fake ones. See [the feature matrix](docs/FEATURES.md).
+- Sound was last measured 0 to 7 ms from the picture at normal speed and about 21 ms at 1.5x, on a test sound server.
 - Trailers are local files only; YouTube trailers are not supported.
 - Search results, playlists and Live TV lists cannot be sorted or filtered.
 - While transcoding, changing audio or subtitles restarts playback at the same position.
 - A subtitle file that fails to load shifts the numbering of the later ones.
-- Video was verified in Ghostty 1.4 only, on a virtual X display with software rendering. Not yet tried
-  in kitty, on Wayland, over SSH or on a real GPU. tmux is not supported.
-- The native engine scales and tone-maps on the GPU, or on the CPU without one. It opens the card at the main menu and keeps compiled shaders in `~/.cache/lazyfin/shaders`. HDR10 and Dolby Vision (profile 5 and 8.1 test clips) are checked; HLG is not.
+- Automated video checks run in Ghostty 1.4 on a virtual X display. kitty and SSH are untried. tmux is not supported.
+- The native engine scales and tone-maps on the GPU, or on the CPU without one. It opens the card at the main menu and keeps compiled shaders in `~/.cache/lazyfin/shaders`. HDR10 and Dolby Vision (profile 5 and 8.1 test clips) are checked; HLG is not, and none of it has been seen on an HDR screen. Without a working GPU, HDR drops frames.
 - Frames are at most 1280 pixels wide (480 over SSH); larger windows scale them up.
 - `kill -9` or a crash sends Jellyfin no final "stopped" report.
 - The chapter list shows only chapters the server reports; the chapter keys also follow the file's own.
+
 ## Plugins
 
 Experimental Lua plugins: see [docs/PLUGINS.md](docs/PLUGINS.md). Lua and `hslua` are MIT-licensed.
