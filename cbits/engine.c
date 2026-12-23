@@ -980,6 +980,26 @@ void lf_select_track(lf_engine *e, int kind, int id) {
   unlock(e);
 }
 
+int lf_subtitle_next(lf_engine *e, double ahead, lf_line *out) {
+  lock(e);
+  lf_subs *subs = e->state == LF_PLAYING ? e->subs : NULL;
+  int subtitle = e->subtitle;
+  double now = e->seek_pending ? e->seek_target : position(e);
+  unlock(e);
+  if (!subs || subtitle <= 0 || !lf_subs_next(subs, subtitle - 1, now, ahead, out))
+    return 0;
+  out->track = subtitle;
+  return 1;
+}
+
+void lf_subtitle_replace(lf_engine *e, int track, int index, const char *text) {
+  lock(e);
+  lf_subs *subs = e->subs;
+  unlock(e);
+  if (subs && track > 0 && index >= 0)
+    lf_subs_replace(subs, track - 1, index, text);
+}
+
 int lf_add_subtitle(lf_engine *e, const char *text, size_t size, const char *title,
                     const char *language) {
   lock(e);

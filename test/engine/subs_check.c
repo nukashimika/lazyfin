@@ -81,6 +81,33 @@ static void other_kinds(const char *base) {
   CHECK(differ(with_font, without) > 200, "the embedded font was not used");
 }
 
+/* Rewriting lines: before they show, never while they do, and for good. */
+static void rewriting(lf_config c) {
+  static lf_line line;
+  int error;
+  c.paused = 1, c.start = 0, c.subtitle_track = 1;
+  lf_engine *e = lf_open(&c, &error);
+  settle(e, plain);
+  CHECK(lf_subtitle_next(e, 2, &line) == 1 && line.track == 1 && fabs(line.start - 1) < 0.1, "first line, at %f", line.start);
+  CHECK(lf_subtitle_next(e, 2, &line) == 0, "the same line twice");
+  lf_subtitle_replace(e, line.track, line.index, "");
+  CHECK(effect(e, 1, 2, rgb) == 0, "a hidden line shows");
+  at(e, 8.5);
+  at(e, 0.2); /* from the start: the line is read again */
+  CHECK(effect(e, 1, 2, rgb) == 0, "reading the line again brought it back");
+
+  lf_seek(e, 0, 0);
+  lf_select_track(e, LF_SUBTITLE, 7);
+  settle(e, plain);
+  CHECK(lf_subtitle_next(e, 2, &line) == 1 && fabs(line.start - 1) < 0.1, "external line");
+  CHECK(effect(e, 7, 2, first) > 200, "external line shows");
+  lf_subtitle_replace(e, line.track, line.index, "");
+  CHECK(effect(e, 7, 2, rgb) > 200, "too late, yet changed while on screen");
+  effect(e, 6, 2, rgb); /* its first line is up, never handed out */
+  CHECK(lf_subtitle_next(e, 10, &line) == 1 && line.start > 3, "a line on screen was handed out: %f", line.start);
+  lf_close(e);
+}
+
 int main(int argc, char **argv) {
   static char media[600], srt[600], ass[600], gone[600];
   const char *base = argc > 2 ? argv[2] : argv[1];
@@ -143,6 +170,7 @@ int main(int argc, char **argv) {
   lf_close(bare);
   lf_close(e);
   auth = c.auth_header;
+  rewriting(c);
   other_kinds(base);
   printf("%d failures\n", failures);
   return failures != 0;

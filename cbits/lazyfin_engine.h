@@ -183,6 +183,24 @@ void lf_set_muted(lf_engine *engine, int muted);
 int lf_add_subtitle(lf_engine *e, const char *text, size_t size, const char *title,
                     const char *language);
 void lf_select_track(lf_engine *engine, int kind, int id); /* 0: none */
+
+/* ---- Rewriting text subtitles -------------------------------------------
+ *
+ * Pulled, like everything else: the engine never waits for a rewrite, and draws
+ * a line as it was read until one arrives. A line never changes while it is on
+ * screen. Picture subtitles have no lines. */
+#define LF_LINE_BYTES 4096
+typedef struct lf_line {
+  int track, index;         /* to hand back to lf_subtitle_replace */
+  double start, end;
+  char text[LF_LINE_BYTES]; /* the ASS event text, markup included */
+} lf_line;
+
+/* The next line of the selected track due within `ahead` seconds that is not on
+ * screen and has not been handed out before. 1: *out is filled; 0: none. */
+int lf_subtitle_next(lf_engine *engine, double ahead, lf_line *out);
+/* Too late, and ignored, if the line is on screen by now. */
+void lf_subtitle_replace(lf_engine *engine, int track, int index, const char *text);
 void lf_set_video_size(lf_engine *engine, int width, int height);
 
 /* Wait until a picture is due and copy it, subtitles included, as packed RGB24

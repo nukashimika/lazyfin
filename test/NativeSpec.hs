@@ -4,6 +4,8 @@ import Control.Concurrent
 import Control.Monad
 import Data.ByteString qualified as BS
 import Data.IORef
+import Data.List (nub)
+import Data.Text qualified as T
 import Data.String (fromString)
 import Jellyfin.Mock (mockBackendIn)
 import System.FilePath ((</>))
@@ -48,6 +50,7 @@ fake state calls =
         threadDelay 50000
         pure (if stopped then NoMore else Picture (Poster 2 1 (BS.replicate 6 0))),
       engineSound = pure (),
+      engineFilter = pure (),
       engineStop = note "stop",
       engineClose = note "close"
     }
@@ -85,6 +88,31 @@ positions es = [statusPosition s | Status s <- es]
 
 spec :: Spec
 spec = describe "Playback.Native" $ do
+  it "reads a subtitle line's words and puts others back as words" $ do
+    plainLine "{\\an8}{\\i1}Hello{\\i0}\\Nthere\\h!" `shouldBe` Just ("{\\an8}{\\i1}", "Hello\nthere !")
+    plainLine "{\\p1}m 0 0 l 1 1{\\p0}" `shouldBe` Nothing
+    plainLine "{\\pos(1,2)}Sign" `shouldBe` Just ("{\\pos(1,2)}", "Sign")
+    plainLine "{\\an8}" `shouldBe` Nothing
+    assLine "a {b}\nc\\N" `shouldBe` "a \\{b\\}\\Nc\\\x2060N"
+    fmap snd (plainLine (assLine "{x}\ny")) `shouldBe` Just "{x}\ny"
+
+  it "hands the filter the lines coming up, as words" $ fixture "sync.mkv" $ \file -> do
+    asked <- newIORef []
+    let filtering = pure . Just $ \line -> atomicModifyIORef' asked (\ls -> (ls <> [line], ())) >> pure "changed"
+        -- Without somewhere to draw there is no video, and no subtitles.
+        output = Sink (pure (320, 180)) (\_ -> pure ()) (pure ())
+        cfg = defaultNativeConfig {sink = Just output, hardwareDecode = False, nullAudio = True, lineFilter = filtering}
+        subtitle = ExternalSubtitle (fromString "/tmp/lazyfin-engine-fixtures/external.srt") "Text" (Just "eng")
+    player <- startNativeWith cfg request {playUrl = fromString file, playStart = 0, playSubtitles = [subtitle], playSubtitleTrack = Just 1} (\_ -> pure ())
+    threadDelay 2500000
+    playerCommand player Quit
+    timeout 5000000 (playerWait player) >>= (`shouldSatisfy` isJust)
+    lines_ <- readIORef asked
+    lines_ `shouldSatisfy` (not . null)
+    map lineStart lines_ `shouldSatisfy` all (> 0)
+    lines_ `shouldSatisfy` all (\l -> lineEnd l > lineStart l && not (T.null (lineText l)) && not (T.any (== '{') (lineText l)))
+    map lineStart lines_ `shouldBe` nub (map lineStart lines_)
+
   it "says nothing about media that never played" $ do
     r <- start Nothing playing {snapPhase = Opening, snapPosition = 0}
     set r (\s -> s {snapPhase = Over (Failed "no such file")})

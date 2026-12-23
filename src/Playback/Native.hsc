@@ -17,11 +17,14 @@ module Playback.Native
     Phase (..),
     Picture (..),
     startEngine,
+    -- * Subtitle markup, for tests
+    plainLine,
+    assLine,
   )
 where
 
 import Control.Concurrent
-import Control.Concurrent.Async (async, waitCatch)
+import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception
 import Control.Monad
 import Core.Types
@@ -49,7 +52,8 @@ data NativeConfig = NativeConfig
     -- | Tests: no sound server.
     nullAudio :: Bool,
     -- | 'runAudio'; tests watch what it is given.
-    runSound :: AudioOutput -> Double -> PcmSource -> IO ()
+    runSound :: AudioOutput -> Double -> PcmSource -> IO (),
+    lineFilter :: LineFilter
   }
 
 data Sink = Sink
@@ -59,7 +63,7 @@ data Sink = Sink
   }
 
 defaultNativeConfig :: NativeConfig
-defaultNativeConfig = NativeConfig Nothing True False runAudio
+defaultNativeConfig = NativeConfig Nothing True False runAudio (pure Nothing)
 
 data Phase = Opening | Playing | Over EndReason
   deriving stock (Eq, Show)
@@ -94,6 +98,7 @@ data Engine = Engine
     engineResize :: Int -> Int -> IO (),
     engineNext :: IO Picture, -- ^ waits briefly
     engineSound :: IO (), -- ^ plays the sound; returns when playback is over
+    engineFilter :: IO (), -- ^ rewrites subtitle lines until cancelled
     engineStop :: IO (),
     engineClose :: IO ()
   }
@@ -120,7 +125,7 @@ startEngine output open req emit = do
         bracket open (mapM_ engineClose) $ \case
           Nothing -> finish (Failed "Playback could not start")
           Just engine -> do
-            reason <- withSound engine (withPictures engine (control engine req emit queue))
+            reason <- withSound engine (withFilter engine (withPictures engine (control engine req emit queue)))
             -- Before closing, which may wait on the network.
             finish reason
       -- A sound server may hang for good, so the wait is bounded; the engine is
@@ -130,6 +135,9 @@ startEngine output open req emit = do
           (async (engineSound engine))
           (timeout 1000000 . waitCatch)
           (const act)
+      -- A thread of its own: nothing that plays waits for a rewrite. It is gone
+      -- before the engine is closed.
+      withFilter engine act = bracket (async (engineFilter engine)) cancel (const act)
       -- The picture thread is gone before the engine is closed, and the picture
       -- with it, however playback ends.
       withPictures engine act = case output of
@@ -253,6 +261,8 @@ foreign import ccall safe "lf_set_paused" lfSetPaused :: Ptr Handle -> CInt -> I
 foreign import ccall safe "lf_set_speed" lfSetSpeed :: Ptr Handle -> CDouble -> IO ()
 foreign import ccall safe "lf_set_volume" lfSetVolume :: Ptr Handle -> CInt -> IO ()
 foreign import ccall safe "lf_set_muted" lfSetMuted :: Ptr Handle -> CInt -> IO ()
+foreign import ccall safe "lf_subtitle_next" lfSubtitleNext :: Ptr Handle -> CDouble -> Ptr () -> IO CInt
+foreign import ccall safe "lf_subtitle_replace" lfSubtitleReplace :: Ptr Handle -> CInt -> CInt -> CString -> IO ()
 foreign import ccall safe "lf_add_subtitle"
   lfAddSubtitle :: Ptr Handle -> CString -> CSize -> CString -> CString -> IO CInt
 
@@ -311,12 +321,12 @@ openEngine cfg req = do
     if sound
       then sdlResetHint "SDL_AUDIO_DEVICE_SAMPLE_FRAMES"
       else sdlSetHint "SDL_AUDIO_DEVICE_SAMPLE_FRAMES" "4096"
-  if opened == nullPtr then pure Nothing else Just <$> wrap (runSound cfg output (negate (playAudioDelay req))) opened
+  if opened == nullPtr then pure Nothing else Just <$> wrap (lineFilter cfg) (runSound cfg output (negate (playAudioDelay req))) opened
   where
     output = if nullAudio cfg then NullOutput else SdlOutput
 
-wrap :: (PcmSource -> IO ()) -> Ptr Handle -> IO Engine
-wrap play h = do
+wrap :: LineFilter -> (PcmSource -> IO ()) -> Ptr Handle -> IO Engine
+wrap rewriting play h = do
   -- Held around every lf_pcm_* call, which also keeps them to one caller.
   open <- newMVar True
   noDevice <- newIORef False
@@ -373,11 +383,75 @@ wrap play h = do
         engineSound = do
           let source = pcmSource open h
           play source {pcmMissing = writeIORef noDevice},
+        engineFilter = filterLines rewriting h,
         engineStop = lfStop h,
         engineClose = modifyMVar_ open (\_ -> pure False) >> lfClose h
       }
   where
     maxChapters = 512
+
+{- | Hand the lines coming up to the filter, one at a time, and put back what it
+says. A late answer finds its line on screen and is dropped by the engine.
+-}
+filterLines :: LineFilter -> Ptr Handle -> IO ()
+filterLines rewriting h = allocaBytes #{size lf_line} $ \p ->
+  forever $
+    rewriting >>= \case
+      Nothing -> threadDelay 500000
+      Just rewrite -> do
+        got <- lfSubtitleNext h 10 p
+        if got == 0
+          then threadDelay 200000
+          else do
+            track <- #{peek lf_line, track} p :: IO CInt
+            index <- #{peek lf_line, index} p :: IO CInt
+            start <- #{peek lf_line, start} p :: IO CDouble
+            end <- #{peek lf_line, end} p :: IO CDouble
+            text <- cString (p `plusPtr` #{offset lf_line, text}) #{const LF_LINE_BYTES}
+            forM_ (plainLine text) $ \(lead, plain) -> do
+              changed <- rewrite (SubtitleLine (realToFrac start) (realToFrac end) plain)
+              unless (changed == plain) $
+                BS.useAsCString (encodeUtf8 (lead <> assLine changed)) (lfSubtitleReplace h track index)
+
+{- | An ASS event's text as the override blocks it starts with, which place and
+style the whole line, and its plain words. 'Nothing' for a drawing, or no words.
+-}
+plainLine :: Text -> Maybe (Text, Text)
+plainLine raw
+  | any drawing (drop 1 (T.splitOn "\\p" raw)) || T.null (T.strip plain) = Nothing
+  | otherwise = Just (lead, plain)
+  where
+    drawing after = maybe False (\(c, _) -> c >= '1' && c <= '9') (T.uncons after)
+    (lead, rest) = leading raw
+    leading t
+      | "{" `T.isPrefixOf` t,
+        (block, close) <- T.breakOn "}" t,
+        not (T.null close) =
+          let (more, left) = leading (T.drop 1 close) in (block <> "}" <> more, left)
+      | otherwise = ("", t)
+    plain = T.pack (words_ (T.unpack rest))
+    words_ = \case
+      '\\' : c : more
+        | c `elem` ['{', '}'] -> c : words_ more
+        | c `elem` ['N', 'n'] -> '\n' : words_ more
+        | c == 'h' -> ' ' : words_ more
+      '{' : more | (_, _ : after) <- break (== '}') more -> words_ after
+      c : more -> c : words_ more
+      [] -> []
+
+-- | Plain words as ASS event text, with nothing in them read as markup.
+assLine :: Text -> Text
+assLine = T.concatMap one . T.take 2000
+  where
+    one = \case
+      '\n' -> "\\N"
+      '{' -> "\\{"
+      '}' -> "\\}"
+      -- A word joiner keeps libass from reading what follows as an escape.
+      '\\' -> "\\\x2060"
+      c
+        | c < ' ' -> ""
+        | otherwise -> T.singleton c
 
 -- | The engine's sound, inert once it is closed.
 pcmSource :: MVar Bool -> Ptr Handle -> PcmSource

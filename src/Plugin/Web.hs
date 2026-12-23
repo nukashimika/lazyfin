@@ -204,8 +204,13 @@ redirect sites call status location
           }
   | otherwise = Right Nothing
 
+{- | The sizes only keep memory from being filled: no plugin's own request comes
+near them. A body that large takes longer than a short time limit allows, so
+what is short is how long the other end may say nothing.
+-}
 data Limits = Limits
-  { timeLimit :: Int -- ^ microseconds for one try, redirects included
+  { timeLimit :: Int -- ^ microseconds to a response, and between parts of it
+  , totalLimit :: Int -- ^ microseconds for one try, redirects included
   , responseLimit :: Int -- ^ bytes, after decompression
   , requestLimit :: Int -- ^ bytes of body
   , redirectLimit :: Int
@@ -213,7 +218,7 @@ data Limits = Limits
   }
 
 limits :: Limits
-limits = Limits 10000000 (256 * 1024 * 1024) (256 * 1024 * 1024) 5 30
+limits = Limits 10000000 600000000 (256 * 1024 * 1024) (256 * 1024 * 1024) 5 30
 
 -- | The two things that touch the network, apart so that tests can stand in.
 data Net = Net
@@ -271,6 +276,9 @@ reachSite net site name p = do
     [] | not (null found) -> throwIO (Refused (siteHost site <> " is at a local or reserved address"))
     usable -> attempt usable
 
+tooLong :: Text
+tooLong = "the request took too long"
+
 -- | One request, no redirects followed.
 once_ :: Net -> Limits -> Request -> Site -> IO (Int, [(Text, Text)], B.ByteString)
 once_ net bounds request site = do
@@ -280,9 +288,13 @@ once_ net bounds request site = do
         { managerTlsConnection = pure $ \_ name p -> reachSite net site (strippedHostName name) p
         , managerIdleConnectionCount = 0
         }
-  withResponse request manager $ \response -> do
+  -- Sending is part of the wait for a response: allow for 1 MiB a second.
+  let sending = case requestBody request of
+        RequestBodyBS body -> B.length body
+        _ -> 0
+  bracket (inTime (timeLimit bounds + sending) (responseOpen request manager)) responseClose $ \response -> do
     let soFar size chunks = do
-          chunk <- brRead (responseBody response)
+          chunk <- inTime (timeLimit bounds) (brRead (responseBody response))
           let size' = size + B.length chunk
           if B.null chunk
             then pure (B.concat (reverse chunks))
@@ -294,6 +306,8 @@ once_ net bounds request site = do
     let text = decodeUtf8Lenient
         headers = Map.fromListWith (flip (\a b -> a <> ", " <> b)) [(T.toLower (text (CI.original k)), text v) | (k, v) <- responseHeaders response]
     pure (statusCode (responseStatus response), Map.toList headers, body)
+  where
+    inTime microseconds act = timeout microseconds act >>= maybe (throwIO (Refused tooLong)) pure
 
 prepare :: Limits -> [Site] -> Call -> Either Text (Request, Site)
 prepare bounds sites call = do
@@ -349,8 +363,8 @@ fetch net bounds sites first = tries (2 :: Int)
         Left why -> pure (Left why)
 
     attempt =
-      try (timeout (timeLimit bounds) (follow (redirectLimit bounds) first)) >>= \case
-        Right done -> pure (fromMaybe (Left "the request took too long") done)
+      try (timeout (totalLimit bounds) (follow (redirectLimit bounds) first)) >>= \case
+        Right done -> pure (fromMaybe (Left tooLong) done)
         Left e
           | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
           | otherwise -> pure (Left (explain e))
@@ -380,12 +394,13 @@ webQuestion net sites question = case eitherDecode (BL.fromStrict (encodeUtf8 qu
   Right call -> fetch net limits sites call
 
 {- | @lazyfin.web@ and @lazyfin.rest@, to be appended to the prelude in
-"Plugin", whose local @ask@ it uses.
+"Plugin", whose locals @ask@ and @moving@ it uses.
 -}
 webPrelude :: B.ByteString
 webPrelude =
   B8.pack . unlines $
     [ "function lazyfin.web(request)"
+    , "  if type(request) == 'table' and type(request.body) == 'string' then moving(#request.body) end"
     , "  local text, why = lazyfin.json.encode(request)"
     , "  if not text then return nil, why end"
     , "  return ask('web:' .. text)"

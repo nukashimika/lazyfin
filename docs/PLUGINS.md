@@ -59,6 +59,7 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.theme(name, colours)` | Offers a theme in Settings (see below) |
 | `lazyfin.web{url, method, headers, body, retry}` | A request to one of the plugin's [sites](#web-requests): `status`, `headers`, `body` |
 | `lazyfin.rest(base, headers)` | A client for an API at `base`: see [Web requests](#web-requests) |
+| `lazyfin.filter("subtitle.line", fn)` | Rewrites [subtitle lines](#rewriting-subtitle-lines) before they show |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
 
@@ -112,9 +113,28 @@ The client has `get(path, query)`, `delete(path, query)`, `post(path, body, quer
 table body is sent as JSON. A 2xx answer gives the decoded JSON, the text if it is not JSON, or `true` if
 empty; anything else gives `nil`, a message and the status.
 
-Limits: 10 seconds a try, 256 MiB each way (after decompression), 5 redirects. A `GET` or `HEAD` with `retry`
-(as `rest` sets) is tried twice more on 429 or 503 when `Retry-After` is at most 30 seconds. The plugin
-gets no other events while it waits.
+Limits: 256 MiB each way (after decompression), 5 redirects, and 10 minutes a try, in which the site may not
+say nothing for more than 10 seconds. A plugin gets extra time for handling a body over 1 MiB. The size
+limit keeps memory from being filled, but it is far from free: a body that size takes a few gigabytes while
+it is passed on. A `GET` or `HEAD` with `retry` (as `rest` sets) is tried twice more on 429 or 503 when
+`Retry-After` is at most 30 seconds. The plugin gets no other events while it waits.
+
+## Rewriting subtitle lines
+
+```lua
+lazyfin.filter("subtitle.line", function(line)
+  return (line.text:gsub("%[.-%]", ""))   -- no sound descriptions
+end)
+```
+
+`fn` gets `text`, `start` and `end` (seconds) and returns the new text, the table with its `text` changed, or
+nothing to leave the line alone. An empty string hides it. Several filters run in the plugins' name order.
+
+Lines are asked for up to 10 seconds before they show. Playback never waits: a line that comes back too late,
+or not at all, shows as it was, and a line on screen never changes. That includes the line already up when
+playback starts or after a seek. `text` has no markup; a changed line keeps what places and styles the whole
+of it, and loses italics or colour within it. Text subtitles only, in Lazyfin's own player: not mpv, not
+picture subtitles (PGS, DVD, DVB).
 
 ## Design rule for screens (not built)
 
@@ -165,7 +185,9 @@ cannot be written this way.
 - [x] Events carry user, media and series/episode ids
 
 **For complex plugins** (design these against a watch history and a subtitle search, on paper first)
-- [ ] Change data before it is used (`filter`), starting with subtitle lines
+- [ ] Change data before it is used (`filter`):
+  - [x] subtitle lines
+  - [ ] anything else
 - [x] The current time
 - [x] Storage per plugin
 - [x] Lists with search and posters, and prompts (no progress bars yet)

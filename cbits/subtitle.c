@@ -32,8 +32,17 @@ typedef struct cue {
   patch *patches;
 } cue;
 
+/* About the text event of the same index. */
+typedef struct note {
+  char *original; /* what was read, once the event's text is another */
+  int asked;      /* handed out to be rewritten */
+} note;
+
 typedef struct slot {
   ASS_Track *track; /* text; NULL for pictures */
+  note *notes;
+  int note_room;
+  long long drawn_at; /* ms of the latest picture drawn with this track */
   AVCodecContext *codec;
   cue *cues; /* sorted by start */
   int cue_count, cue_room;
@@ -113,6 +122,9 @@ void lf_subs_free(lf_subs *s) {
   for (int i = 0; i < s->count; i++) {
     if (s->slots[i]->track)
       ass_free_track(s->slots[i]->track);
+    for (int n = 0; n < s->slots[i]->note_room; n++)
+      free(s->slots[i]->notes[n].original);
+    free(s->slots[i]->notes);
     for (int c = 0; c < s->slots[i]->cue_count; c++)
       cue_free(&s->slots[i]->cues[c]);
     free(s->slots[i]->cues);
@@ -154,18 +166,21 @@ void lf_subs_open(lf_subs *s, int i, const AVCodecParameters *par, AVRational ti
   ASS_Track *track = text ? ass_new_track(s->library) : NULL;
   if (track && c->subtitle_header)
     ass_process_codec_private(track, (const char *)c->subtitle_header, c->subtitle_header_size);
-  *s->slots[i] = (slot){.track = track, .codec = c};
+  *s->slots[i] = (slot){.track = track, .codec = c, .drawn_at = -1};
   pthread_mutex_unlock(&s->lock);
 }
 
 /* A seek makes the same lines arrive again, under new read orders: libass would
  * stack them. Lines already there are kept, so seeking back still shows them. */
-static void drop_repeat(ASS_Track *track) {
+static void drop_repeat(const slot *from) {
+  ASS_Track *track = from->track;
   const ASS_Event *last = &track->events[track->n_events - 1];
   for (int i = 0; i < track->n_events - 1; i++) {
     const ASS_Event *old = &track->events[i];
+    /* As it was read: a rewritten line is still the same line. */
+    const char *text = i < from->note_room && from->notes[i].original ? from->notes[i].original : old->Text;
     if (old->Start == last->Start && old->Duration == last->Duration && old->Layer == last->Layer &&
-        old->Style == last->Style && !strcmp(old->Text, last->Text)) {
+        old->Style == last->Style && !strcmp(text, last->Text)) {
       ass_free_event(track, --track->n_events);
       return;
     }
@@ -288,7 +303,7 @@ int lf_subs_feed(lf_subs *s, int i, const AVPacket *pkt, double showing) {
     int before = to->track->n_events;
     ass_process_chunk(to->track, event, (int)strlen(event), start, duration);
     if (to->track->n_events > before)
-      drop_repeat(to->track);
+      drop_repeat(to);
     covers |= showing * 1000 >= start && showing * 1000 < start + duration;
   }
   pthread_mutex_unlock(&s->lock);
@@ -451,6 +466,7 @@ void lf_subs_draw(lf_subs *s, int i, double seconds, uint8_t *rgb, int width, in
   ASS_Track *track = s->slots[i]->track;
   /* The half millisecond keeps a line that starts with this picture. */
   long long at = (long long)(seconds * 1000 + 0.5);
+  s->slots[i]->drawn_at = at;
   if (!track)
     draw_cues(s->slots[i], at, rgb, width, height);
   if (track && !s->renderer && (s->renderer = ass_renderer_init(s->library)))
@@ -461,6 +477,65 @@ void lf_subs_draw(lf_subs *s, int i, double seconds, uint8_t *rgb, int width, in
     for (ASS_Image *image = ass_render_frame(s->renderer, track, at, NULL);
          image; image = image->next)
       blend(rgb, width, image);
+  }
+  pthread_mutex_unlock(&s->lock);
+}
+
+static int on_screen(const slot *from, const ASS_Event *line) {
+  return line->Start <= from->drawn_at && from->drawn_at < line->Start + line->Duration;
+}
+
+/* Room for a note on every event there is. */
+static int take_notes(slot *of) {
+  int events = of->track->n_events;
+  if (events <= of->note_room)
+    return 1;
+  note *grown = realloc(of->notes, (size_t)events * sizeof *grown);
+  if (!grown)
+    return 0;
+  memset(grown + of->note_room, 0, (size_t)(events - of->note_room) * sizeof *grown);
+  of->notes = grown;
+  of->note_room = events;
+  return 1;
+}
+
+int lf_subs_next(lf_subs *s, int i, double now, double ahead, lf_line *out) {
+  long long from = (long long)(now * 1000), until = (long long)((now + ahead) * 1000);
+  int found = -1;
+  pthread_mutex_lock(&s->lock);
+  slot *of = i < s->count ? s->slots[i] : NULL;
+  if (of && of->track && take_notes(of)) {
+    const ASS_Event *events = of->track->events;
+    for (int n = 0; n < of->track->n_events; n++) {
+      const ASS_Event *line = &events[n];
+      if (of->notes[n].asked || line->Start > until || line->Start + line->Duration <= from ||
+          on_screen(of, line) || !line->Text || strlen(line->Text) >= sizeof out->text)
+        continue;
+      if (found < 0 || line->Start < events[found].Start)
+        found = n;
+    }
+    if (found >= 0) {
+      of->notes[found].asked = 1;
+      out->index = found;
+      out->start = events[found].Start / 1000.0;
+      out->end = (events[found].Start + events[found].Duration) / 1000.0;
+      memcpy(out->text, events[found].Text, strlen(events[found].Text) + 1);
+    }
+  }
+  pthread_mutex_unlock(&s->lock);
+  return found >= 0;
+}
+
+void lf_subs_replace(lf_subs *s, int i, int n, const char *text) {
+  pthread_mutex_lock(&s->lock);
+  slot *of = i < s->count ? s->slots[i] : NULL;
+  if (of && of->track && n < of->note_room && n < of->track->n_events && of->notes[n].asked &&
+      !of->notes[n].original && !on_screen(of, &of->track->events[n])) {
+    char *copy = strdup(text); /* libass frees it with the event */
+    if (copy) {
+      of->notes[n].original = of->track->events[n].Text;
+      of->track->events[n].Text = copy;
+    }
   }
   pthread_mutex_unlock(&s->lock);
 }

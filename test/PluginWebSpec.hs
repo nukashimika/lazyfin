@@ -174,6 +174,19 @@ spec = describe "plugin web requests" $ do
       (net, _, _) <- fake public []
       let slow = net{dial = \_ _ -> threadDelay 5000000 >> fail "unused"}
       fetch slow limits{timeLimit = 50000} [api] (get "https://api.example.com/") `shouldReturn` Left "the request took too long"
+    it "waits as long as a response keeps coming" $ do
+      let trickle pause = do
+            (net, _, _) <- fake public []
+            -- The headers at once, then the body a byte at a time.
+            unread <- newIORef ("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n" : ["a", "b", "c", "d", "e", "f"])
+            let part = threadDelay pause >> atomicModifyIORef' unread (\case c : cs -> (cs, c); [] -> ([], ""))
+            pure net{dial = \_ _ -> makeConnection part (\_ -> pure ()) (pure ())}
+          quick = limits{timeLimit = 200000}
+      steady <- trickle 60000 -- in all more than the limit
+      got <- fetch steady quick [api] (get "https://api.example.com/")
+      field "body" got `shouldBe` Just (String "abcdef")
+      stalled <- trickle 400000
+      fetch stalled quick [api] (get "https://api.example.com/") `shouldReturn` Left "the request took too long"
     it "says nothing of the request when it fails" $ do
       (net, _, _) <- fake public []
       let broken = net{dial = \_ _ -> fail "s3cret"}

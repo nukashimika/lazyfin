@@ -397,6 +397,31 @@ spec = describe "plugins" $ do
           approveSites hooks "a" [] `shouldReturn` Right ()
           sites `shouldReturn` [[("api.example.com", False)]]
 
+  it "has longer than two seconds where a large body is handled" $ do
+    let script =
+          "lazyfin.on('start', function()\n\
+          \  lazyfin.json.decode('\"' .. string.rep('x', 32 * 1024 * 1024) .. '\"')\n\
+          \  local from = lazyfin.now()\n\
+          \  while lazyfin.now() < from + 3 do end\n\
+          \  lazyfin.notify('still on')\n\
+          \end)\n"
+    playing [("a.lua", script)] (\_ said _ -> said) `shouldReturn` "still on"
+
+  it "rewrites subtitle lines, and leaves them when a plugin cannot" $ do
+    let line = SubtitleLine 1 3 "Hello [door] there"
+        rewritten host = subtitleFilter host >>= traverse ($ line)
+        upper = "lazyfin.filter('subtitle.line', function(l) return (l.text:gsub('there', 'THERE')) end)\n"
+        strip = "lazyfin.filter('subtitle.line', function(l) l.text = l.text:gsub(' %[.-%]', '') return l end)\n"
+        keep = "lazyfin.filter('subtitle.line', function() end)\n"
+        broken = "lazyfin.filter('subtitle.line', function() error('no') end)\n"
+        stuck = "lazyfin.filter('subtitle.line', function() while true do end end)\n"
+        ready host = threadDelay 500000 >> rewritten host
+    hosting [("a.lua", "")] (\host _ _ _ -> ready host) `shouldReturn` Nothing
+    hosting [("a.lua", upper), ("b.lua", strip), ("c.lua", keep)] (\host _ _ _ -> ready host)
+      `shouldReturn` Just "Hello THERE"
+    hosting [("a.lua", broken), ("b.lua", strip)] (\host _ _ _ -> ready host) `shouldReturn` Just "Hello there"
+    hosting [("a.lua", stuck)] (\host _ _ _ -> timeout 4000000 (ready host)) `shouldReturn` Just (Just (lineText line))
+
   it "can see the queue, add to it and step through it" $ do
     mock <- mockBackend
     item : _ <- either (fail . show) pure =<< resumeItems mock

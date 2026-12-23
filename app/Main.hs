@@ -40,6 +40,8 @@ interface args = do
   native <- (/= Just "mpv") <$> lookupEnv "LAZYFIN_ENGINE"
   hardware <- (/= Just "no") <$> lookupEnv "LAZYFIN_HWDEC"
   silent <- (== Just "null") <$> lookupEnv "LAZYFIN_AUDIO" -- tests: no sound server
+  self <- getExecutablePath
+  plugins <- loadPlugins self ["--plugin-host"] . (</> "plugins") =<< defaultConfigDir
   let inside = if window then Nothing else screen
       sink s = VideoOut (Graphics.videoArgs s) (Graphics.showFrame s) (Graphics.endVideo s)
       mpv = startMpvWith defaultMpvConfig{extraArgs = extra, videoOut = sink <$> inside}
@@ -48,7 +50,7 @@ interface args = do
           (Graphics.videoBox s)
           (\(Poster w h rgb) -> Graphics.showPixels s (w, h) rgb)
           (Graphics.endVideo s)
-      own output = startNativeWith defaultNativeConfig{sink = output, hardwareDecode = hardware, nullAudio = silent}
+      own output = startNativeWith defaultNativeConfig{sink = output, hardwareDecode = hardware, nullAudio = silent, lineFilter = subtitleFilter plugins}
       engine request
         | not native = mpv request
         -- Music needs no window, and has no picture anywhere else either.
@@ -61,8 +63,6 @@ interface args = do
   -- While the menus are up, so the first film does not wait for the card.
   when (native && hardware && isJust inside) . void $ forkIO prepareGpu
   backend <- if demo then mockBackend else newBackend
-  self <- getExecutablePath
-  plugins <- loadPlugins self ["--plugin-host"] . (</> "plugins") =<< defaultConfigDir
   let extended = hookBackend plugins backend
   main' <- myThreadId
   -- A closing terminal can send both; only the first may interrupt, or cleanup would be cut short.

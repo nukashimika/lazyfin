@@ -9,7 +9,7 @@ that wants something is an @ask@, answered with a @reply@ or a @failure@ line.
 A plugin sees playback by wrapping 'StartPlayer' and 'Backend', so the interface
 knows nothing of it.
 -}
-module Plugin (Host, loadPlugins, closePlugins, hookPlayer, hookBackend, interfaceHooks, onNotice, pluginProcess) where
+module Plugin (Host, loadPlugins, closePlugins, hookPlayer, hookBackend, interfaceHooks, subtitleFilter, onNotice, pluginProcess) where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent
@@ -26,6 +26,7 @@ import Data.Char (isAsciiLower, isAsciiUpper, isControl, isDigit, isHexDigit)
 import Data.Foldable (for_)
 import Data.IORef
 import Data.List (nubBy, sort, sortOn)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -56,6 +57,12 @@ import Jellyfin.Config (writePrivate)
 limit :: Int
 limit = 2000000
 
+{- | The extra time, in microseconds, for handling this many bytes: a large web
+response takes longer than 'limit' just to be read.
+-}
+allowance :: Int -> Int
+allowance bytes = max 0 (min bytes (2 ^ (31 :: Int))) `div` 4 -- 4 MiB a second
+
 data Host = Host
   { folder :: FilePath
   , web :: Net
@@ -74,6 +81,8 @@ data Host = Host
   , commands :: IORef [(Text, Text, Maybe Char)] -- ^ plugin, command, its key
   , offeredThemes :: IORef [(Text, PluginTheme)] -- ^ by plugin
   , repaint :: IORef (IO ()) -- ^ tells the interface that themes or keys changed
+  , filtering :: IORef [Text] -- ^ the plugins that rewrite subtitle lines
+  , rewrites :: IORef (Int, Map.Map Int (Text, MVar (Maybe Text))) -- ^ lines out with a plugin, by number
   }
 
 -- | A plugin file, and its process unless it is disabled.
@@ -95,7 +104,7 @@ loadPlugins program args dir = do
   host <-
     Host dir net (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
-      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef (pure ())
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty)
   scan host >>= writeIORef (loaded host)
   pure host
 
@@ -113,6 +122,7 @@ start host plugin = do
   inbox <- newChan
   finished <- newEmptyMVar
   broken <- newIORef False
+  atomicModifyIORef' (filtering host) ((,()) . filter (/= plugin))
   writeChan inbox (Just (eventMessage "launch" []))
   let (program, args) = command host
       file = folder host </> T.unpack plugin <> ".lua"
@@ -372,7 +382,7 @@ serve host plugin program args broken inbox =
     Left (e :: IOException) -> off (T.pack (show e))
     Right () -> pure ()
   where
-    off why = writeIORef broken True >> join (readIORef (repaint host)) >> notify host ("Plugin " <> plugin <> " is off: " <> why)
+    off why = writeIORef broken True >> unanswered host plugin >> join (readIORef (repaint host)) >> notify host ("Plugin " <> plugin <> " is off: " <> why)
     live = withFile "/dev/null" WriteMode $ \nowhere -> do
       -- A group of its own: a closing terminal must not end it before it hears "quit".
       (Just to, Just from, _, child) <-
@@ -380,7 +390,7 @@ serve host plugin program args broken inbox =
           (proc program args)
             {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle nowhere, close_fds = True, create_group = True}
       atomicModifyIORef' (children host) ((,()) . (child :))
-      let send message = B.hPut to (BL.toStrict (encode message) <> "\n") >> hFlush to
+      let send message = BL.hPut to (encode message <> "\n") >> hFlush to
           -- Its answers to the last thing sent; False when it is finished with.
           -- Only the time spent waiting for the plugin counts against it.
           heard left = do
@@ -398,6 +408,7 @@ serve host plugin program args broken inbox =
                   | Just question <- field said "ask" -> answer host plugin question >>= send >> heard remaining
                   | Just seconds <- field said "timer"
                   , Just ident <- field said "id" -> later seconds (ident :: Int) >> heard remaining
+                  | Just bytes <- field said "moving" -> heard (remaining + allowance bytes)
                   | otherwise -> obey said >> heard remaining
                 Nothing -> False <$ off "it made no sense"
           -- Queued like any event; dropped if the plugin is gone by then.
@@ -420,6 +431,13 @@ serve host plugin program args broken inbox =
           Left why -> notify host ("Plugin " <> plugin <> ": " <> T.pack why)
           Right theme ->
             retheme host $ \ts -> [t | t@(p, old) <- ts, (p, themeName old) /= (plugin, themeName theme)] ++ [(plugin, theme)]
+      for_ (field said "filter" :: Maybe Text) $ \what ->
+        when (what == "subtitle.line") $
+          atomicModifyIORef' (filtering host) (\ps -> (filter (/= plugin) ps ++ [plugin], ()))
+      for_ (field said "filtered") $ \ident -> do
+        (_, out) <- readIORef (rewrites host)
+        for_ (Map.lookup ident out) $ \(asked, box) ->
+          when (asked == plugin) (void (tryPutMVar box (field said "text")))
       for_ (field said "register") $ \c -> offer host plugin c (field said "key")
       for_ (field said "ui" >>= decodeStrict . encodeUtf8 >>= parseMaybe asked') $ \(ident, what) ->
         readIORef (signedIn host) >>= mapM_ (\(_, emit) -> emit (IncomingAsk plugin ident what))
@@ -438,6 +456,38 @@ serve host plugin program args broken inbox =
               AddSubtitle <$> field said "value" <*> field said "title" <*> field said "language"
             _ -> Nothing
       for_ asked $ \c -> readIORef (current host) >>= mapM_ (\p -> playerCommand p c)
+
+-- | Microseconds a line may be out with one plugin, what it asks for included.
+rewriteLimit :: Int
+rewriteLimit = 5000000
+
+{- | The plugins that rewrite subtitle lines, one after another in name order.
+One that is off, slow or failing leaves the text it was given.
+-}
+subtitleFilter :: Host -> LineFilter
+subtitleFilter host = do
+  names <- readIORef (filtering host)
+  now <- readIORef (loaded host)
+  chosen <- filterM (\(_, r) -> not <$> readIORef (failed r)) [(name l, r) | l <- now, name l `elem` names, Just r <- [running l]]
+  pure $
+    if null chosen
+      then Nothing
+      else Just (\line -> foldM (rewritten line) (lineText line) chosen)
+  where
+    rewritten line text (plugin, r) = do
+      box <- newEmptyMVar
+      ident <- atomicModifyIORef' (rewrites host) (\(n, out) -> ((n + 1, Map.insert n (plugin, box) out), n))
+      let shown = object ["text" .= text, "start" .= lineStart line, "end" .= lineEnd line]
+      writeChan (queue r) (Just (eventMessage "filter" ["id" .= ident, "line" .= shown]))
+      said <- timeout rewriteLimit (takeMVar box)
+      atomicModifyIORef' (rewrites host) (\(n, out) -> ((n, Map.delete ident out), ()))
+      pure (maybe text (T.take 2000) (join said))
+
+-- | No answer is coming from this plugin: stop waiting for one.
+unanswered :: Host -> Text -> IO ()
+unanswered host plugin = do
+  (_, out) <- readIORef (rewrites host)
+  for_ [box | (asked, box) <- Map.elems out, asked == plugin] (\box -> void (tryPutMVar box Nothing))
 
 -- | What a plugin's question gets back.
 answer :: Host -> Text -> Text -> IO Value
@@ -628,7 +678,7 @@ hookPlayer host begin request emit = do
 type L = Lua.LuaE Lua.Exception
 
 tell :: [Pair] -> IO ()
-tell fields = B8.putStrLn (BL.toStrict (encode (object fields))) >> hFlush stdout
+tell fields = BL.putStr (encode (object fields) <> "\n") >> hFlush stdout
 
 {- | Run one plugin file: load it, then an event a line from stdin until it closes.
 It ends itself when it takes too long, so that none is left spinning if Lazyfin
@@ -639,21 +689,28 @@ pluginProcess file = do
   -- Which piece of work is running; 0: none.
   running <- newIORef (0 :: Int)
   count <- newIORef 0
+  extra <- newIORef 0
   void . forkIO . forever $ do
     before <- readIORef running
     threadDelay (limit + 500000)
+    readIORef extra >>= threadDelay
     now <- readIORef running
     when (before /= 0 && before == now) $ exitImmediately (ExitFailure 1)
   l <- Lua.newstate
   directory <- getXdgDirectory XdgData "lazyfin/plugins"
   let stored = directory </> takeBaseName file <> ".json"
-  let begin = atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= writeIORef running
+  let begin = writeIORef extra 0 >> atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= writeIORef running
+      -- Both clocks are told, this one and Lazyfin's.
+      moving bytes = when (bytes > 1024 * 1024) $ do
+        atomicModifyIORef' extra (\had -> (had + allowance bytes, ()))
+        tell ["moving" .= bytes]
       -- Waiting for Lazyfin is not the plugin taking too long.
       ask question = do
         writeIORef running 0
         tell ["ask" .= question]
         line <- try (B8.getLine)
         begin
+        mapM_ (moving . B.length) line
         pure $ case line of
           Left (e :: IOException) -> Left (T.pack (show e))
           Right said -> case decodeStrict said :: Maybe Object of
@@ -674,7 +731,7 @@ pluginProcess file = do
           going <- guarded (for_ (decodeStrict line) dispatch)
           when going serveEvents
   loaded <- guarded $ do
-    setUp stored ask
+    setUp stored ask moving
     run prelude "api"
     Lua.liftIO (B.readFile file) >>= \code -> run code (encodeUtf8 (T.pack (takeBaseName file)))
   when loaded serveEvents
@@ -793,8 +850,8 @@ call :: Lua.NumArgs -> L ()
 call n = Lua.pcall n 0 Nothing >>= \status -> unless (status == Lua.OK) Lua.throwErrorAsException
 
 -- | The base libraries, less what reaches outside, and the calls into Lazyfin.
-setUp :: FilePath -> (Text -> IO (Either Text Value)) -> L ()
-setUp stored ask = do
+setUp :: FilePath -> (Text -> IO (Either Text Value)) -> (Int -> IO ()) -> L ()
+setUp stored ask moving = do
   Lua.openbase
   -- These only push their table: naming it is up to us.
   for_ [("string", Lua.openstring), ("table", Lua.opentable), ("math", Lua.openmath)] $ \(n, open) -> open >> Lua.setglobal n
@@ -810,6 +867,13 @@ setUp stored ask = do
       [Just c, key] -> Lua.liftIO (tell (["register" .= c] ++ ["key" .= k | Just k <- [key]]))
       _ -> pure ()
   register "__theme" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["theme" .= decodeUtf8Lenient raw]))
+  register "__filter" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["filter" .= decodeUtf8Lenient raw]))
+  register "__filtered" $ do
+    ident <- Lua.tointeger 1
+    text <- Lua.tostring 2
+    for_ ((,) <$> ident <*> text) $ \(i, t) ->
+      Lua.liftIO (tell ["filtered" .= (fromIntegral i :: Int), "text" .= decodeUtf8Lenient (B.take 8000 t)])
+  register "__moving" $ Lua.tointeger 1 >>= mapM_ (Lua.liftIO . moving . fromIntegral)
   register "__pause" $ Lua.toboolean 1 >>= \paused -> command "pause" ["value" .= paused]
   register "__seek" $ number "seek"
   register "__seek_by" $ number "seek_by"
@@ -832,7 +896,7 @@ setUp stored ask = do
   function "__decode" $
     Lua.tostring 1 >>= \case
       Nothing -> failure "not a string"
-      Just raw -> either (failure . T.pack) success (eitherDecodeStrict raw)
+      Just raw -> Lua.liftIO (moving (B.length raw)) >> either (failure . T.pack) success (eitherDecodeStrict raw)
   function "__encode" $ do
     Lua.settop 1
     peekJson 100 >>= either failure (\v -> 1 <$ Lua.pushstring (BL.toStrict (encode v)))
@@ -926,7 +990,7 @@ prelude =
   \  resume = plain('resume'), next_up = plain('next_up'), latest = plain('latest'), libraries = plain('libraries'),\n\
   \  set_watched = flag('watched', 'unwatched'), set_favorite = flag('favorite', 'unfavorite') }\n\
   \function lazyfin.secret(name) return ask('secret:' .. tostring(name)) end\n\
-  \local ui, encode, offer = __ui, __encode, __register\n\
+  \local ui, encode, offer, moving = __ui, __encode, __register, __moving\n\
   \local lists, prompts, commands, asked = {}, {}, {}, 0\n\
   \local function show(id)\n\
   \  local l = lists[id]\n\
@@ -962,7 +1026,23 @@ prelude =
   \  commands[name] = fn\n\
   \  offer(name, key)\n\
   \end\n\
+  \local offer_filter, filtered, filters = __filter, __filtered, {}\n\
+  \function lazyfin.filter(what, fn)\n\
+  \  if what ~= 'subtitle.line' then error('unknown filter ' .. tostring(what), 2) end\n\
+  \  if type(fn) ~= 'function' then error('a filter takes a function', 2) end\n\
+  \  filters[#filters + 1] = fn\n\
+  \  offer_filter(what)\n\
+  \end\n\
   \function __emit(event, data)\n\
+  \  if event == 'filter' then\n\
+  \    local text = data.line.text\n\
+  \    for _, fn in ipairs(filters) do\n\
+  \      local out = fn({ text = text, start = data.line.start, ['end'] = data.line['end'] })\n\
+  \      if type(out) == 'table' then out = out.text end\n\
+  \      if type(out) == 'string' then text = out end\n\
+  \    end\n\
+  \    return filtered(data.id, text)\n\
+  \  end\n\
   \  if event == 'command' then\n\
   \    if commands[data.name] then return commands[data.name]() end\n\
   \    return\n\
@@ -993,5 +1073,5 @@ prelude =
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
   \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
-  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme = nil\n"
+  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme, __moving, __filter, __filtered = nil\n"
   <> webPrelude

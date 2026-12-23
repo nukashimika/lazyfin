@@ -317,6 +317,19 @@ data PlayerCommand
   | Quit
   deriving stock (Eq, Show)
 
+-- | A text subtitle line about to be shown; times in seconds.
+data SubtitleLine = SubtitleLine
+  { lineStart :: Double
+  , lineEnd :: Double
+  , lineText :: Text -- ^ without markup; lines split by newlines
+  }
+  deriving stock (Eq, Show)
+
+{- | What rewrites subtitle lines just now; 'Nothing': nothing does. The rewrite
+may take a while, and gives the text it got when it has no other.
+-}
+type LineFilter = IO (Maybe (SubtitleLine -> IO Text))
+
 data Player = Player
   { playerCommand :: PlayerCommand -> IO () -- ^ non-blocking
   , playerWait :: IO () -- ^ returns after 'Ended' was delivered
