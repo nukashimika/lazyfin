@@ -87,6 +87,8 @@ JSON over the process's input and output.
   - [ ] the Jellyfin token is never attached
   - [ ] limits on time and response size
   - [ ] the approval says the site receives whatever the plugin sends
+- [ ] REST helper on top of web requests (`lazyfin.rest`): base address and headers set once, query and JSON
+      encoding, failures as `nil` and a message, retry of reads when the server says to wait
 - [ ] Themes: a plugin can supply colours and symbols
 - [ ] Add a subtitle file to what is playing (needs engine work)
 - [ ] The Jellyfin token and password are never handed to a plugin, including through URLs
