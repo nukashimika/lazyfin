@@ -123,14 +123,11 @@ toggleSubtitles env = do
         else forM_ (pStatus p) $ \status -> do
           let subs = [t | t <- statusTracks status, trackKind t == SubtitleTrack]
           case subtitlePick language (listToMaybe lastUsed) subs of
-            Just n -> do
-              command (SelectTrack SubtitleTrack (Just n))
-              forM_ [t | t <- subs, trackId t == n] $ \t -> info ("Subtitles: " <> clean (trackName t))
+            Just n -> command (SelectTrack SubtitleTrack (Just n))
             Nothing
               | t : _ <- filter trackSelected subs -> do
                   remember (trackId t)
                   command (SelectTrack SubtitleTrack Nothing)
-                  info "Subtitles off"
               | otherwise -> none
     Nothing -> case view of
       Just v@View{vPlace = PDetails _, vDetails = Just d} -> do

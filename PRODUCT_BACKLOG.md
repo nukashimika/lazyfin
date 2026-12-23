@@ -90,9 +90,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, left/right seek and up/down set volume, with the same steps as the terminal video view (keys match the terminal, not mpv's window), `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens. A window under 2 px must not freeze the video (fixed, MSG-0072). Limits: virtual display only; maximize emulated; no ASS/PGS in the window, Wayland, HiDPI or real desktop; tiny-window fix and no-window-without-flag checked by reading, not run
 - [x] **N67** As a user, I want the partly watched mark to say how far I got · tui · 1 pts, proposed
   - ◔ ◑ ◕ by thirds; ASCII `~` (b8483ea, qa); font falls back for the glyphs
-- [ ] **N68** As a user, I want one key to switch subtitles on, and another to choose · **Review** · main · 2 pts, proposed
+- [x] **N68** As a user, I want one key to switch subtitles on, and another to choose · main · 2 pts, proposed
   - `c` on/off (last used, else preferred language, else first), `C` list, chapter list moves to `b`. 161/0, `ci.sh` 32/32 (9df1933); not seen on screen, no second reviewer
-  - Left: seeing `c` switch subtitles on screen; `b` passes `chapters.py`
+  - Checked 2026-12-23: stakeholder confirms `c` works; `b` passes `chapters.py`. No on/off message, at their request
 
 ## Sprint 4: Jellyfin streaming
 
@@ -102,6 +102,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - Certificate and host name verified on **every** request including HLS playlists, segments and keys (self-signed fixture fails as `TlsFailure`-like message); network input cannot open `file:` or other local protocols; the header is never sent to another origin by redirect or playlist entry; `test/engine/leaks.py` passes with the engine's command (then added to `scripts/ci.sh`)
 - [ ] **N40** As a user, I want to direct play from my server · **Doing** · jellyfin · 3 pts
   - Static stream plays over HTTP and HTTPS with the `Authorization` header; resume and seek use range requests; no token in URL, argv, logs or errors (`api_key` stripped)
+  - 2026-12-23: stakeholder played *The Room* from their server and it resumes. Left: seek, HTTPS and the token check against a real server
 - [ ] **N42** As a user, I want direct stream and transcoding · **Todo** · jellyfin · 5 pts
   - HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; method shown; changing audio or subtitle restarts at the same position
   - **Takes time**: the engine already plays HLS test streams; needs resume, seek, live and track restarts checked
