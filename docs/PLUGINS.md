@@ -153,9 +153,9 @@ cannot be written this way.
 - [x] Timers (sleep timer, reminders, periodic sync)
 - [x] Events for Lazyfin starting and quitting
 - [x] Browsing events: an item selected or opened
-- [ ] Playback exposed in full:
+- [x] Playback exposed in full:
   - [x] events for track, speed, volume and chapter changes
-  - [ ] read at any time: position, tracks, chapters, speed, volume, queue
+  - [x] read at any time: position, tracks, chapters, speed, volume, queue
   - [x] control speed, volume, mute, audio and subtitle tracks, chapters
   - [x] next, previous, queue and playing a chosen item
 
@@ -169,8 +169,8 @@ cannot be written this way.
 - [x] The current time
 - [x] Storage per plugin
 - [x] Lists with search and posters, and prompts (no progress bars yet)
-- [ ] Search in plugin lists (`/`)
-- [ ] Poster of the highlighted row in plugin lists
+- [x] Search in plugin lists (`/`)
+- [x] Poster of the highlighted row in plugin lists
 - [x] Keys and commands, shown in `?`
 - [ ] Menu entries on items
 - [ ] Overlays of text and images over menus and video, drawn by Lazyfin:
@@ -194,7 +194,7 @@ cannot be written this way.
       encoding, failures as `nil` and a message, retry of reads when the server says to wait
 - [x] Themes: a plugin can supply colours (symbols stay the user's)
 - [x] Add a subtitle file to what is playing
-- [ ] The Jellyfin token and password are never handed to a plugin, including through URLs
+- [x] The Jellyfin token and password are never handed to a plugin, including through URLs
 
 **Later, not planned soon**
 - [ ] Raw audio and video frames (visualisers, speech to text)
