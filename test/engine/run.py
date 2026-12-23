@@ -22,6 +22,9 @@ stall cycles concurrent hls-vod hls-live hls-gap hls-first hls-back hls-gone hls
 def main(args):
     tsan = "--tsan" in args
     cases = [a for a in args if a != "--tsan"] or CASES
+    if tsan and not [a for a in args if a != "--tsan"]:
+        # NVIDIA's driver threads crash libtsan inside calloc, in their own code.
+        cases = [c for c in cases if c not in ("hdr", "gpu-quiet")]
     out = os.environ.get("ENGINE_BUILDDIR", "/tmp/lazyfin-engine-build")
     os.makedirs(out, exist_ok=True)
 
