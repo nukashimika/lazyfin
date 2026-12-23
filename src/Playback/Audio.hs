@@ -1,3 +1,5 @@
+{-# LANGUAGE MultiWayIf #-}
+
 {- | Sound output: pulls PCM from the engine and feeds SDL3 (ARCHITECTURE.md,
 "Sound output"). Nothing here writes to the terminal.
 -}
@@ -28,6 +30,7 @@ import Control.Monad
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef
+import Data.List (sort)
 import GHC.Clock (getMonotonicTime)
 import SDL3
 import System.Timeout (timeout)
@@ -78,7 +81,9 @@ data Device = Device
     sinkPause :: Bool -> IO (),
     sinkGain :: Float -> IO (),
     -- | Nothing that can be heard is there, though the output may take data.
-    sinkMissing :: IO Bool
+    sinkMissing :: IO Bool,
+    -- | Devices have come or gone since it was opened, and some are there.
+    sinkChanged :: IO Bool
   }
 
 rate, chunkFrames :: Int
@@ -87,10 +92,11 @@ chunkFrames = 4800
 
 -- | Seconds kept queued; the longest the output may take no data, or the worker
 -- may not come round.
-target, stallLimit, retryAfter :: Double
+target, stallLimit, retryAfter, checkEvery :: Double
 target = 0.2
 stallLimit = 5
 retryAfter = 2
+checkEvery = 0.2
 
 clampChannels :: Int -> Int
 clampChannels n
@@ -174,6 +180,8 @@ runAudioWith open delay source = do
         case end of
           Right Over -> pure ()
           _ | not ours -> pure ()
+          -- SDL can lose a stream it moves between devices: open afresh.
+          Right Moved -> session False
           _ -> do
             pcmLost own
             case end of
@@ -201,9 +209,9 @@ runAudioWith open delay source = do
   _ <- forkIOWithUnmask $ \unmask -> try (unmask (session False)) >>= putMVar done
   watch `finally` writeIORef abandoned True
 
-data End = Over | Failed | Stalled
+data End = Over | Failed | Stalled | Moved
 
--- | 'Over': playback is, or @keep@ said to leave.
+-- | 'Over': playback is, or @keep@ said to leave. 'Moved': the devices changed.
 feed :: Device -> Double -> PcmSource -> IORef Bool -> (Bool -> IO ()) -> IO Bool -> IO End
 feed sink delay source proving report keep = do
   start <- getMonotonicTime
@@ -243,19 +251,20 @@ feed sink delay source proving report keep = do
           forM_ (clockReport before seen latency pcm) $ \(pts, horizon) ->
             pcmHeard source (pcmSerial pcm) pts (pcmSpeed pcm) horizon
           when taken $ writeIORef proving False
-          (gone, check) <-
+          (gone, moved, check) <-
             if now >= stCheck st
-              then (,now + 1) <$> sinkMissing sink
-              else pure (stGone st, stCheck st)
+              then (,,now + checkEvery) <$> sinkMissing sink <*> sinkChanged sink
+              else pure (stGone st, False, stCheck st)
           report . (gone ||) =<< readIORef proving
           drain <- draining now total (latencyOf 0 (sinkBuffer sink) delay) pcm (if fresh then NotDrained else stDrain st)
           let since = if waiting then stSince st else now
-          if now - since > stallLimit
-            then pure Stalled
-            else do
-              -- Filling up: go round again at once.
-              when (BS.null samples || total >= target) $ threadDelay 10000
-              go (Stream (Just (pcmSerial pcm)) total paused (Just gain) since drain gone check)
+          if
+            | moved -> pure Moved
+            | now - since > stallLimit -> pure Stalled
+            | otherwise -> do
+                -- Filling up: go round again at once.
+                when (BS.null samples || total >= target) $ threadDelay 10000
+                go (Stream (Just (pcmSerial pcm)) total paused (Just gain) since drain gone check)
         _ -> pure Failed
 
     -- At the end: flush, let the queue empty, then one latency, then say so.
@@ -294,6 +303,8 @@ withOutput SdlOutput use = withSubSystem SDL_INIT_AUDIO $ do
       open =
         sdlOpenAudioDeviceStream SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK (Just spec) Nothing
           >>= maybe (ioError (userError "No sound output")) pure
+  -- Listed first, so that a change during the open is seen.
+  opened <- sort <$> sdlGetAudioPlaybackDevices
   bracket open sdlDestroyAudioStream $ \stream -> do
     device <- sdlGetAudioStreamDevice stream
     format <- maybe (pure Nothing) sdlGetAudioDeviceFormat device
@@ -311,7 +322,8 @@ withOutput SdlOutput use = withSubSystem SDL_INIT_AUDIO $ do
           sinkFlush = void (sdlFlushAudioStream stream),
           sinkPause = \p -> void ((if p then sdlPauseAudioStreamDevice else sdlResumeAudioStreamDevice) stream),
           sinkGain = void . sdlSetAudioStreamGain stream,
-          sinkMissing = nothingAudible <$> (mapM sdlGetAudioDeviceName =<< sdlGetAudioPlaybackDevices)
+          sinkMissing = nothingAudible <$> (mapM sdlGetAudioDeviceName =<< sdlGetAudioPlaybackDevices),
+          sinkChanged = (\now -> not (null now) && sort now /= opened) <$> sdlGetAudioPlaybackDevices
         }
 
 -- | No device: a queue that empties in real time. Starts paused, like SDL's.
@@ -336,5 +348,6 @@ nullSink = do
         sinkFlush = pure (),
         sinkPause = \p -> void (settle (\(q, _) -> (q, p))),
         sinkGain = \_ -> pure (),
-        sinkMissing = pure False
+        sinkMissing = pure False,
+        sinkChanged = pure False
       }

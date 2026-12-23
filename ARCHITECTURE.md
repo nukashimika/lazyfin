@@ -110,15 +110,19 @@ runAudio :: AudioOutput -> Double {- delay, s -} -> PcmSource -> IO ()
 - **Drain.** On `eof`: flush the stream, wait until queued is 0 and one latency has passed, then `pcmDrained`. A new
   serial cancels the wait.
 - **Device loss** (stakeholder: detect and recover). Measured by `audio` on SDL 3.4.20, PipeWire driver, private
-  server: the device list updates without event pumping; a moved default device takes the stream with it; with
+  server: the device list updates without event pumping; SDL does not reliably move a stream when devices change (a quick
+  replug can leave it linked to nothing, with removed devices still listed; a plain C program does the same); with
   `pipewire-pulse` and no hardware the one device is "Dummy Output", which consumes; a stream opened with no device,
   or left over from a server restart, recovers only after the audio subsystem is quit and started again. Plain
-  PulseAudio, ALSA and real hardware are not measured. Two separate states:
+  PulseAudio, ALSA and real hardware are not measured. Any change of devices reopens; two separate states:
+  - **Changed** (the ids from `sdlGetAudioPlaybackDevices`, checked every 0.2 s, differ from those at the open and
+    the list is not empty): destroy the stream, leave `withSubSystem` (restarting the subsystem) and open at once. No
+    `pcmLost` or `pcmFound`; what was queued (about 0.2 s) is lost. A failed reopen is **broken**.
   - **Broken** (open or put fails, or nothing is taken for 5 s while unpaused): `pcmLost`, destroy the stream, leave
     `withSubSystem`, discard for 2 s, try again. A successful open calls `pcmFound`. Repeat until playback ends.
-  - **Missing** (the banner): broken, or, asked once a second while streaming, `sdlGetAudioPlaybackDevices` is empty
+  - **Missing** (the banner): broken, or, asked every 0.2 s while streaming, `sdlGetAudioPlaybackDevices` is empty
     or lists only "Dummy Output" (matched by name). `pcmMissing` reports changes. A device that is only missing keeps
-    being fed, so the clock works and SDL moves the stream back by itself. After a stall, broken ends only when the
+    being fed, so the clock works; the next change of devices reopens. After a stall, broken ends only when the
     new stream has taken data, so that a server that opens but never plays does not make the banner blink.
   - `PcmSource` has `pcmLost`, `pcmFound` (engine state: `lf_pcm_lost`, `lf_pcm_found`) and `pcmMissing :: Bool -> IO ()`
     (banner only). `Playback.Native` turns `pcmMissing` into `AudioMissing`, no longer `pcmLost`.

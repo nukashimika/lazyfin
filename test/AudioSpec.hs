@@ -164,3 +164,19 @@ spec = describe "Playback.Audio" $ do
     timeout 15000000 (runAudioWith open 0 ending) `shouldReturn` Just ()
     seen <- reverse <$> readIORef calls
     seen `shouldBe` ["lost", "missing True", "found"]
+
+  it "reopens at once, losing nothing, when the devices change" $ do
+    calls <- newIORef []
+    src <- source 144000 calls
+    opened <- newIORef (0 :: Int)
+    changed <- newIORef False
+    _ <- forkIO $ threadDelay 500000 >> writeIORef changed True
+    let open :: (Device -> IO a) -> IO a
+        open use = do
+          modifyIORef' opened (+ 1)
+          sink <- nullSink
+          use sink {sinkChanged = atomicModifyIORef' changed (False,)}
+    timeout 10000000 (runAudioWith open 0 src) `shouldReturn` Just ()
+    readIORef opened `shouldReturn` 2
+    seen <- filter ((/= "heard") . take 5) . reverse <$> readIORef calls
+    seen `shouldBe` ["drained"]

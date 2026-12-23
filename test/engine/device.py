@@ -117,6 +117,24 @@ def unplugged(binary, media):
         check(player.quit() < 2, "plugged back: quits", "ok")
 
 
+def flapping(binary, media):
+    """Unplugged and straight back, again and again: SDL 3.4.20 loses the stream in such a move."""
+    with Server() as server:
+        server.add_sink("silent", ["FL", "FR"])
+        player = start(server, binary, media)
+        player.listen(2)
+        for n, gap in enumerate((0.3, 0.3, 0.3, 3, 3), 1):
+            server.remove_sink("silent")
+            player.listen(gap)
+            server.add_sink("silent", ["FL", "FR"])
+            events = player.listen(3)
+            r = rate(events[-4:])
+            check(server.playing_into() == {"silent"} and 0.9 < r < 1.1,
+                  f"replug {n} after {gap} s: playing on the sink at speed", f"{server.playing_into()} {r:.2f}")
+        check(missing(player.seen)[-1:] != ["True"], "replugs: no warning left", missing(player.seen))
+        check(player.quit() < 2, "replugs: quits", "ok")
+
+
 def restarted(binary, media):
     with Server() as server:
         server.add_sink("silent", ["FL", "FR"])
@@ -144,7 +162,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="lazyfin-device-") as tmp:
         media = os.path.join(tmp, "clip.mkv")
         clip(media, 90)
-        for case in (speed, no_sink, late_sink, unplugged, restarted, hung):
+        for case in (speed, no_sink, late_sink, unplugged, flapping, restarted, hung):
             case(binary, media)
     print("FAILED: " + ", ".join(failed) if failed else "passed")
     return bool(failed)
