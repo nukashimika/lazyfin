@@ -2,6 +2,8 @@ cabal-version: 3.0
 name:          lazyfin
 version:       0.1.0.0
 synopsis:      Keyboard-driven Jellyfin terminal client
+license:       GPL-3.0-or-later
+license-file:  LICENSE
 build-type:    Simple
 extra-source-files:
   fixtures/*.json

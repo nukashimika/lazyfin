@@ -56,7 +56,7 @@ The libraries are linked dynamically. A binary you give to others must meet thei
 | SDL3 | zlib |
 | `sdl3` Haskell binding ([vendor/sdl3-hs](vendor/sdl3-hs/LICENSE)) | BSD-3-Clause |
 
-Lazyfin itself has no licence file yet.
+Lazyfin itself is GPL-3.0-or-later ([LICENSE](LICENSE)).
 
 ## Testing
 

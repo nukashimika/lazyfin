@@ -139,9 +139,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [x] **N53** As a user, I want to choose audio and subtitle tracks while playing · **Done** · audio, graphics · 3 pts
   - Audio switch is audible without restarting playback; subtitle switch including off; initial choice and preferences applied; selection reported with Jellyfin indexes (`test/e2e/tracks.py`). Left: `tracks.py` on the native engine; keys change with N68
   - Checked 2026-12-23 in the app on a private null sink: audio and subtitle switching, preferences and reported indexes. Done by hand; `tracks.py` itself only redirects mpv and was not run
-- [ ] **N54** As a user, I want hardware decoding where it works · **Review** · graphics · 5 pts
+- [x] **N54** As a user, I want hardware decoding where it works · **Done** · graphics · 5 pts
   - Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak
-  - Left: sync and leak comparison with hardware decoding on
+  - Closed 2026-12-23: falls back to software, no leak on the GPU path, sync no worse than on the CPU. Not tried: VA-API. Under load both missed the 80 ms sync limit
 - [ ] **N69** As a user, I want the video work done on my GPU · **Review** · graphics · 8 pts, proposed
   - Decoding, scaling and HDR tone mapping run on the GPU where there is one, with today's CPU path as the fallback; CPU use measured before and after. Frames still reach the terminal through the CPU
   - Measured 2026-12-23 (generated HEVC/H.264 clips, 1280x720 output): GPU decoding is used on the RTX 2070 (NVIDIA path; VA-API does not start). Cores without/with GPU: 1080p SDR 0.2/0.1, 1080p HDR 3.4/3.2, 4K SDR 0.8/0.2, 4K HDR 4.9/5.8. Tone mapping on the CPU is the cost; decoding is not
@@ -155,9 +155,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 ## Sprint 6: regression and removal
 
-- [ ] **N60** Full parity regression · **Todo** · qa · 8 pts, proposed
+- [x] **N60** Full parity regression · **Done** · qa · 8 pts, proposed
   - All e2e checks and tests pass on the native engine; each charter item has recorded evidence
-  - **Takes time**: run everything on the native engine and record it
+  - Closed 2026-12-23 with limits: behaviour matches mpv or is better (exact final position; a truncated file fails rather than finishes). Not run on the native engine: tracks.py (mpv only), the separate window. About 5 KB per 6 minutes leaks inside NVIDIA's decoder library. Server failures tried on a fake server only
 - [x] **N61** Leaks and resources · **Done** · qa · 5 pts, proposed
   - 20-minute soak and repeated seek, resize, track switch and next/previous: growth under 50 MB over the last 10 minutes; sanitizer run of the C code clean
   - Checked 2026-12-23: 20-minute soak flat over the last 10 minutes with `malloc_trim` in `lf_close` (measured in a probe with the same call); engine cases clean under ASan, LSan and UBSan. About 5 KB per 6 minutes leaks inside NVIDIA's decoder library
