@@ -37,6 +37,7 @@ import Foreign.C.Types
 import Jellyfin.Http (stripApiKey)
 import Playback.Audio
 import Playback.Protocol (chapterAt, chapterTarget)
+import SDL3.Hints (sdlResetHint, sdlSetHint)
 import System.Timeout (timeout)
 
 #include "lazyfin_engine.h"
@@ -303,6 +304,13 @@ openEngine cfg req = do
     #{poke lf_config, subtitles} config sources
     #{poke lf_config, subtitle_count} config (int (length subtitles))
     alloca $ \err -> lfOpen config err
+  -- With small device buffers the picture ran 39 ms behind the sound; with this one it does not (N28).
+  -- Why is not known. Music has no picture to match, so it keeps SDL's own size.
+  -- SDL_AUDIO_DEVICE_SAMPLE_FRAMES in the environment still wins.
+  _ <-
+    if sound
+      then sdlResetHint "SDL_AUDIO_DEVICE_SAMPLE_FRAMES"
+      else sdlSetHint "SDL_AUDIO_DEVICE_SAMPLE_FRAMES" "4096"
   if opened == nullPtr then pure Nothing else Just <$> wrap (runSound cfg output (negate (playAudioDelay req))) opened
   where
     output = if nullAudio cfg then NullOutput else SdlOutput
