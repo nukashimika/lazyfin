@@ -1,18 +1,21 @@
 # Lazyfin
 
-Keyboard-first Jellyfin client for the terminal. Haskell, Brick, mpv.
+Keyboard-first Jellyfin client for the terminal. Haskell, Brick, mpv and an FFmpeg engine of its own.
 
 ## Run
 
-Needs GHC 9.10, Cabal, mpv built with the `kitty` video output, and Ghostty or kitty.
+Needs Ghostty or kitty, and:
 
-The native engine (in development, mpv still does playback) also needs, to build, a C compiler, `pkg-config` and the
-development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`),
-`libass`, `libpipewire` and SDL3 (3.3 or later); on Arch and Artix that is `ffmpeg libass libpipewire sdl3 pkgconf`. At run time it needs the same
-libraries and a sound system SDL3 can use (PipeWire, PulseAudio or ALSA). Built against FFmpeg 9.1, libass 0.17.5 and SDL 3.4.20;
-older versions are untried. The window and sound use a patched copy of the Haskell `sdl3` binding in
-[vendor/sdl3-hs](vendor/sdl3-hs/PATCHES.md), over the system SDL3. The libraries are linked dynamically; a distributed binary must meet their licences
-(FFmpeg is LGPL or GPL depending on how it was built).
+| To | Install |
+|---|---|
+| build | GHC 9.10, Cabal, a C compiler, `pkg-config`, and the development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`), `libass`, `libpipewire` and SDL3 (3.3 or later) |
+| run | mpv built with the `kitty` video output, the libraries above, and PipeWire, PulseAudio or ALSA |
+
+On Arch and Artix: `ghc cabal-install pkgconf ffmpeg libass libpipewire sdl3 mpv`. Built against FFmpeg 9.1, libass 0.17.5
+and SDL 3.4.20; older versions are untried. SDL3 is used through a [patched](vendor/sdl3-hs/PATCHES.md) copy of the Haskell
+`sdl3` binding.
+
+mpv does the playing. The native engine is in development: `LAZYFIN_ENGINE=native` tries it.
 
     cabal run lazyfin               # your server
     cabal run lazyfin -- --demo     # no server; test clips go in ~/.cache/lazyfin (9 MB)
@@ -40,6 +43,20 @@ Lazyfin does **not** read your `mpv.conf`, scripts (including system ones such a
 could hand your Jellyfin token to other programs or to the network. To pass a setting, use
 `LAZYFIN_MPV_ARGS`, for example `LAZYFIN_MPV_ARGS="--hwdec=auto-safe --audio-device=..."`.
 Don't pass `--include` with your whole `mpv.conf`; that brings the problem back.
+
+## Licences
+
+The libraries are linked dynamically. A binary you give to others must meet their terms:
+
+| Library | Licence |
+|---|---|
+| FFmpeg | LGPL or GPL, depending on how it was built; the Arch and Artix build is GPL-3.0, which then covers the distributed binary |
+| libass | ISC |
+| libpipewire | MIT |
+| SDL3 | zlib |
+| `sdl3` Haskell binding ([vendor/sdl3-hs](vendor/sdl3-hs/LICENSE)) | BSD-3-Clause |
+
+Lazyfin itself has no licence file yet.
 
 ## Testing
 
@@ -78,6 +95,7 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 - A subtitle file that fails to load shifts the numbering of the later ones.
 - Video was verified in Ghostty 1.4 only, on a virtual X display with software rendering. Not yet tried
   in kitty, on Wayland, over SSH or on a real GPU. tmux is not supported.
+- The native engine does not tone-map HDR, so HDR video looks washed out on it.
 - Frames are at most 1280 pixels wide (480 over SSH); larger windows scale them up.
 - `kill -9` or a crash sends Jellyfin no final "stopped" report.
 - The chapter list shows only chapters the server reports; the chapter keys also follow the file's own.

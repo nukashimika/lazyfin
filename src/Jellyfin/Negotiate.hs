@@ -22,11 +22,12 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Jellyfin.Wire (secondsToTicks)
 
--- | mpv plays anything, so only the bitrate cap forces a transcode.
+-- | Both players decode through FFmpeg, so only the bitrate cap forces a transcode.
+-- ponytail: claims HDR too, which the native engine does not tone-map yet (N43).
 deviceProfile :: Maybe Int -> Value
 deviceProfile cap =
   object
-    [ "Name" .= t "Lazyfin mpv"
+    [ "Name" .= t "Lazyfin"
     , "MaxStreamingBitrate" .= bitrate
     , "MaxStaticBitrate" .= bitrate
     , "MaxStaticMusicBitrate" .= bitrate

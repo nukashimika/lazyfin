@@ -28,7 +28,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - `scripts/ci.sh` builds C with `-Wall -Wextra -Werror` and Haskell with `-Werror`; a missing library fails at configure with its name. Shown: `ci.sh` passes; a missing library stops dependency resolution naming the pkg-config package
 - [ ] **N11** As a user, I want a local file's picture in the terminal · **Review** · graphics · 8 pts
   - H.264 MKV and MP4 and the demo clips play in Ghostty through the existing Kitty path at source rate (30 fps fixture, at least 25 shown, no blank samples); aspect ratio includes sample aspect and rotation; attached cover art is not treated as video
-  - Left: the demo clips, which the native engine cannot play until N35
+  - Left: seeing the demo clips play in Ghostty on the native engine, possible since N35
 - [ ] **N12** As a user, I want playback to start, end and fail cleanly · **Review** · graphics · 8 pts
   - `StartPlayer` contract holds: returns promptly, exactly one `Ended`, last; end of file is `Finished`, quit is `Stopped`, unreadable or corrupt input is `Failed`; quit returns within 2 s even while blocked on input; 100 start/stop cycles leak no memory, threads, descriptors or `/dev/shm` objects
   - Left: counting `/dev/shm` objects across start/stop cycles
@@ -83,9 +83,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [ ] **N34** As a user, I want the native player behind every existing control · **Review** · tui · 5 pts, proposed
   - Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf`
   - Left: remote commands, autoplay, SIGTERM/SIGHUP and return-after-failure on the native engine. `e2e.sh check` passes
-- [ ] **N35** As a user, I want `--demo` to resume and seek · **Todo** · jellyfin, graphics · 3 pts
+- [x] **N35** As a user, I want `--demo` to resume and seek · jellyfin, graphics · 3 pts
   - Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s
-  - **Know how**: give the demo a generated media file instead of mpv's `edl://`
+  - Checked 2026-12-23: FFmpeg concat list; `NativeSpec` resumes and seeks the demo film within 2 s; mpv's demo tests pass (554ac32); not watched on screen
 - [x] **N36** As a user of a terminal without Kitty graphics, I want `--window` to keep showing video · graphics · 8 pts
   - Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, left/right seek and up/down set volume, with the same steps as the terminal video view (keys match the terminal, not mpv's window), `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens. A window under 2 px must not freeze the video (fixed, MSG-0072). Limits: virtual display only; maximize emulated; no ASS/PGS in the window, Wayland, HiDPI or real desktop; tiny-window fix and no-window-without-flag checked by reading, not run
 - [x] **N67** As a user, I want the partly watched mark to say how far I got · tui · 1 pts, proposed
@@ -107,15 +107,15 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - **Takes time**: the engine already plays HLS test streams; needs resume, seek, live and track restarts checked
 - [ ] **N43** As a user, I want the server told what this player can really do · **Todo** · jellyfin · 3 pts
   - `DeviceProfile` matches the linked build and current abilities (see audit); fixtures show transcode requested for what is not supported; nothing advertised that fails to play or render
-  - **Know how**: write the profile from what the linked FFmpeg decodes; limits wait on N55
+  - **Takes time**: profile renamed; codecs and subtitle kinds match the build, but it claims HDR, which the native engine shows washed out. Needs tone mapping (N55) or a server transcode
 - [x] **N44** As a user, I want reporting and resume to stay right · jellyfin · 2 pts
   - Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point
 - [ ] **N45** As a user, I want a dropped network not to lose my place · **Todo** · jellyfin · 5 pts
   - Short outage is bridged by reconnect; a stall ends in `Failed` within 60 s; a truncated stream is `Failed`, never `Finished` (no false watched mark or autoplay); the same for a missing HLS segment, which FFmpeg skips and then ends normally; quit stays under 2 s meanwhile
   - **No clear idea yet**: reconnecting is routine, but FFmpeg silently skips a missing HLS segment and we have no settled way to catch that
-- [ ] **N46** As a user with an expired session, I want to be asked to sign in · **Todo** · jellyfin · 2 pts
+- [x] **N46** As a user with an expired session, I want to be asked to sign in · jellyfin · 2 pts
   - 401 on PlaybackInfo shows sign-in with "Session expired"; 401 on the media stream fails playback and the following reload reaches the same screen; no retry loop
-  - **Know how**: send a 401 to the existing sign-in screen with a message
+  - Checked 2026-12-23: fake server with `E2E_EXPIRE=info` and `=stream`, native engine: both reach "Session expired", no retry loop
 - [ ] **N47** As a user, I want starting and seeking over the network to be quick and smooth · **Todo** · graphics · 5 pts
   - Read-ahead is bounded in memory; on a local stub, picture within 3 s of play and of a seek; a link slower than the bitrate pauses and recovers in sync
   - **Takes time**: a bounded read-ahead buffer with pause and refill
@@ -151,9 +151,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [ ] **N62** Network failure suite · **Todo** · qa · 3 pts, proposed
   - Server gone at start, mid-play, during seek and during report: clear outcome, no hang, resume point kept
   - **Takes time**: a fake server that fails at each stage
-- [ ] **N63** Packaging and docs · **Todo** · devops · 1 pts, proposed
+- [ ] **N63** Packaging and docs · **Doing** · devops · 1 pts, proposed
   - README lists build and run dependencies and drops mpv settings; limitations updated; FFmpeg and libass licence obligations noted
-  - **Know how**: README and licence notes
+  - Left: drop the mpv settings and dependency, after N50. Dependencies, limitations and licences are in the README
 - [ ] **N50** As a user, I no longer need mpv installed · **Todo** · devops · 3 pts, proposed
   - `Playback.Mpv`, `Playback.Protocol`, `LAZYFIN_MPV_ARGS` and mpv-based tests removed; no playback process is spawned; clean build and demo on a PATH without mpv
   - **Know how**: delete the mpv code and its tests, once the items above are done
