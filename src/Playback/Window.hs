@@ -22,6 +22,7 @@ import System.IO.Unsafe (unsafePerformIO)
 data Shared = Shared
   { picture :: IORef (Maybe Poster), -- ^ the newest one not yet uploaded
     outputSize :: IORef (Int, Int), -- ^ the window, in pixels
+    volume :: IORef (Maybe Int), -- ^ percent; nothing before the first status
     player :: MVar Player, -- ^ full once playback has started
     over :: MVar () -- ^ full once playback has ended
   }
@@ -36,7 +37,7 @@ and close button act on the player like the terminal's.
 -}
 windowed :: (Sink -> StartPlayer) -> StartPlayer
 windowed start req emit = do
-  shared <- Shared <$> newIORef Nothing <*> newIORef (1280, 720) <*> newEmptyMVar <*> newEmptyMVar
+  shared <- Shared <$> newIORef Nothing <*> newIORef (1280, 720) <*> newIORef Nothing <*> newEmptyMVar <*> newEmptyMVar
   opened <- newEmptyMVar
   closed <- newEmptyMVar
   lost <- newIORef False
@@ -48,6 +49,9 @@ windowed start req emit = do
           broken <- readIORef lost
           emit . Ended $
             if broken && reason == Stopped then Failed "The window closed unexpectedly" else reason
+        Status status -> do
+          atomicWriteIORef (volume shared) (Just (statusVolume status))
+          emit event
         _ -> emit event
   -- SDL wants one OS thread for all of its video and event calls.
   _ <-
@@ -137,14 +141,20 @@ handle shared window = \case
   _ -> pure False
   where
     ask command = tryReadMVar (player shared) >>= mapM_ (`playerCommand` command)
-    -- The seek steps are the terminal's.
+    -- The steps are the terminal's.
     pressed repeated = \case
       SDLKSpace | not repeated -> ask TogglePause
       SDLKLeft -> ask (SeekBy (-10))
       SDLKRight -> ask (SeekBy 30)
+      SDLKDown -> turn (-5)
+      SDLKUp -> turn 5
       SDLKQ -> ask Quit
       SDLKF | not repeated -> toggleFullscreen window
       _ -> pure ()
+    -- Stepped here too, so that key repeats faster than the status add up.
+    turn step =
+      atomicModifyIORef' (volume shared) (\v -> let new = max 0 . min 100 . (+ step) <$> v in (new, new))
+        >>= mapM_ (ask . SetVolume)
 
 -- | SDL puts a maximized window back as it was.
 toggleFullscreen :: SDLWindow -> IO ()

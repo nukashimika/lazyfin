@@ -52,7 +52,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N33 | As a user, I want chapters | tui | 2p | Review | Keys and list work with server chapters; without them the keys step through the file's own; stepping back more than 3 s into a chapter returns to its start |
 | N34 | As a user, I want the native player behind every existing control | tui | 5p | Review | Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf` |
 | N35 | As a user, I want `--demo` to resume and seek | jellyfin, graphics | 3 | Todo | Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s |
-| N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Review | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, arrows seek (up/down included, today only left/right), `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens. A window under 2 px must not freeze the video (fixed per `graphics`, MSG-0072, unreviewed) |
+| N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Review | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, left/right seek and up/down set volume, with the same steps as the terminal video view (keys match the terminal, not mpv's window), `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens. A window under 2 px must not freeze the video (fixed per `graphics`, MSG-0072, unreviewed) |
 
 ## Sprint 4: Jellyfin streaming
 
@@ -97,15 +97,15 @@ N64 (SDL2 binding, plan `MIGRATION_PLAN.md`) is superseded by N65: window and so
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
 | N64 | As a developer, I want `--window` written against the Haskell `sdl2` library instead of our C, so that the project has no SDL code of its own in C | graphics | 5p | Done | Reviewer `qa`. `scripts/ci.sh` passes; on a virtual display: open, picture, resize, pause, seek, fullscreen and back, `q`, close button and SIGTERM work, with a stopped report sent; an unopenable display ends in `Failed`; no `SDL_` call, `SDL.h` or pkg-config `sdl2` remains in the repository's code |
-| N65 | As a developer, I want window and sound output on `sdl3-hs` | graphics, audio, devops | 8p | Review | Reviewer `qa`. Window and sound through `vendor/sdl3-hs`; `scripts/ci.sh` passes; N36 window list rerun; sync check (N21) passes on SDL3, then `libpulse` leaves the build; no test can reach the real sound card |
+| N65 | As a developer, I want window and sound output on `sdl3-hs` | graphics, audio, devops | 8p | Done | Reviewer `qa`. Window and sound through `vendor/sdl3-hs`; `scripts/ci.sh` passes; N36 window list rerun; sync check (N21) passes on SDL3, then `libpulse` leaves the build; no test can reach the real sound card. Not covered: ASS/PGS in the window, Wayland, HiDPI, a real desktop; maximize was emulated |
 
 **Evidence after the SDL3 move.** Committed in fb68edc; `qa` PASS with limits (MSG-0085): `ci.sh` 32/32 and 146/0,
 audio tests on private null sinks, window on a virtual display. Sync (N21) on SDL3: one run passed, one failed under
 load (MSG-0088), a quiet repeat (load 1.8) passed (R16); `qa`'s verdict is PASS (drift -42 to -46 ms over 20 minutes, the
 delayed control fails; null sink and virtual display), so N21 is Done. `libpulse` is out of the build
-and N27 is committed (0838f0b); `qa` passed the removal (`ci.sh` 32/32 and 155/0) but N27 is not Done (N29). N65 is in
-Review: not yet run on SDL3 are maximize then `f`, close during a stalled server, music with `--window`, and window
-subtitles. Nothing has been tried on real hardware or a real server.
+and N27 is committed (0838f0b); `qa` passed the removal (`ci.sh` 32/32 and 155/0) but N27 is not Done (N29). `qa` then passed the
+window list on SDL3 (8437f31, MSG-0094; maximize emulated; not ASS/PGS in the window, Wayland, HiDPI or a real desktop),
+and `main` accepted N65. Nothing has been tried on real hardware or a real server.
 
 ## Scope rulings (Scrum Master)
 
@@ -178,7 +178,7 @@ None of this has been tried on real hardware or a real server.
 | 8 | Stop halfway (`s`; under 5% Jellyfin keeps no resume point), check the Jellyfin web client, then `p` again | Server shows the position; playback resumes there |
 | 9 | `S` > Max bitrate, set low, play a film; pause, seek | Server dashboard shows a transcode; it plays, pauses and seeks (N42 is not accepted yet, so a failure is possible) |
 | 10 | Quit, then `LAZYFIN_ENGINE=native cabal run lazyfin -- --window`; play a film | A window of ours with picture, subtitles and right aspect |
-| 11 | In the window: `space`, left, right, `f`, maximize then `f`, resize, `q`; play again and close it | Pause and seek work (up and down do nothing yet); picture follows the size; closing stops and saves the position. Other keys work only in the terminal |
+| 11 | In the window: `space`, left, right, `f`, maximize then `f`, resize, `q`; play again and close it | Pause and seek work; up and down change the volume by 5; picture follows the size; closing stops and saves the position. Other keys work only in the terminal |
 | 12 | With `--window`, play music | No window |
 | 13 | Unplug or switch off the output device during a film, wait 10 s, plug it back (replugging within a few seconds may freeze the picture about 6 s, N29) | Picture goes on; banner appears; sound returns in sync and the banner goes |
 | 14 | Start a film with no output device, then connect one (native engine only) | Banner; then sound without restarting playback |
