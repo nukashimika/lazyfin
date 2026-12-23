@@ -7,12 +7,18 @@ module Playback.Audio
     PcmSource (..),
     runAudio,
 
+    -- * The loop over any output (tests)
+    Device (..),
+    nullSink,
+    runAudioWith,
+
     -- * Pure decisions
     clampChannels,
     latencyOf,
     clockReport,
     streamGain,
     hung,
+    nothingAudible,
   )
 where
 
@@ -51,13 +57,17 @@ data PcmSource = PcmSource
     -- | Serial, position heard now, speed, seconds it may advance.
     pcmHeard :: Word -> Double -> Double -> Double -> IO (),
     pcmDrained :: Word -> IO (),
-    pcmLost :: IO ()
+    -- | No sound is possible until 'pcmFound'; reads discard.
+    pcmLost :: IO (),
+    pcmFound :: IO (),
+    -- | Whether there is no audio device, for the warning. Says nothing to the engine.
+    pcmMissing :: Bool -> IO ()
   }
 
 data AudioOutput = SdlOutput | NullOutput
 
 -- | One open output. 'sinkQueued' is in seconds; Nothing means it has failed.
-data Sink = Sink
+data Device = Device
   { sinkChannels :: Int,
     -- | Seconds of the device's own buffer.
     sinkBuffer :: Double,
@@ -66,7 +76,9 @@ data Sink = Sink
     sinkClear :: IO (),
     sinkFlush :: IO (),
     sinkPause :: Bool -> IO (),
-    sinkGain :: Float -> IO ()
+    sinkGain :: Float -> IO (),
+    -- | Nothing that can be heard is there, though the output may take data.
+    sinkMissing :: IO Bool
   }
 
 rate, chunkFrames :: Int
@@ -75,9 +87,10 @@ chunkFrames = 4800
 
 -- | Seconds kept queued; the longest the output may take no data, or the worker
 -- may not come round.
-target, stallLimit :: Double
+target, stallLimit, retryAfter :: Double
 target = 0.2
 stallLimit = 5
+retryAfter = 2
 
 clampChannels :: Int -> Int
 clampChannels n
@@ -101,27 +114,32 @@ streamGain volume muted
   | muted = 0
   | otherwise = (fromIntegral (max 0 (min 100 volume)) / 100) ^ (3 :: Int)
 
+-- | Of the playback devices' names. PipeWire stands in "Dummy Output" when there
+-- is no hardware.
+nothingAudible :: [Maybe String] -> Bool
+nothingAudible = all (== Just "Dummy Output")
+
 hung :: Double {- now -} -> Double {- last sign of life -} -> Bool
 hung now beat = now - beat > stallLimit
 
-{- | Play until 'pcmRead' gives Nothing. The output runs on its own thread: a
-sound server may block any call for good, and then the source is still read (so
-video plays on) while that thread is left behind, to release what it holds if it
-ever returns.
+{- | Play until 'pcmRead' gives Nothing. An output that fails is closed and tried
+again. It runs on its own thread: a sound server may block any call for good,
+and then the source is still read (so video plays on) while that thread is left
+behind, to release what it holds if it ever returns.
 -}
 runAudio :: AudioOutput -> Double {- delay, s -} -> PcmSource -> IO ()
-runAudio output delay source = do
+runAudio output = runAudioWith (withOutput output)
+
+runAudioWith :: (forall a. (Device -> IO a) -> IO a) -> Double -> PcmSource -> IO ()
+runAudioWith open delay source = do
   beat <- newIORef =<< getMonotonicTime
   abandoned <- newIORef False
   done <- newEmptyMVar
+  missing <- newIORef False
+  -- A stalled output is only believed again once it has taken data.
+  proving <- newIORef False
   let alive = not <$> readIORef abandoned
       touch = getMonotonicTime >>= writeIORef beat
-      -- No output: the engine discards at playback pace.
-      discard keep = do
-        more <- keep
-        when more $
-          pcmRead source 2 chunkFrames >>= mapM_ (\_ -> threadDelay 10000 >> discard keep)
-      lose keep = pcmLost source >> discard keep
       -- The worker's view of the source: inert once it is abandoned, so a call
       -- that returns late cannot read, set the clock or end playback.
       ifOurs none act = alive >>= \ours -> if ours then act else pure none
@@ -130,14 +148,41 @@ runAudio output delay source = do
           { pcmRead = \channels wanted -> ifOurs Nothing (pcmRead source channels wanted),
             pcmHeard = \serial pts speed horizon -> ifOurs () (pcmHeard source serial pts speed horizon),
             pcmDrained = ifOurs () . pcmDrained source,
-            pcmLost = ifOurs () (pcmLost source)
+            pcmLost = ifOurs () (pcmLost source),
+            pcmFound = ifOurs () (pcmFound source),
+            pcmMissing = ifOurs () . pcmMissing source
           }
-      worker = do
-        lost <- try (withOutput output (\sink -> feed sink delay own (touch >> alive)))
+      report now = do
+        before <- atomicModifyIORef' missing (now,)
+        when (before /= now) $ pcmMissing own now
+      -- No output: the engine discards at playback pace. False: playback is over.
+      discard from keep enough = do
+        more <- keep
+        stop <- enough
+        if not more || stop
+          then pure more
+          else
+            pcmRead from 2 chunkFrames >>= \case
+              Nothing -> pure False
+              Just _ -> threadDelay 10000 >> discard from keep enough
+      session broken = do
+        end <- try @IOException $ open $ \sink -> do
+          when broken $ pcmFound own
+          feed sink delay own proving report (touch >> alive)
+        -- The output is released by now.
         ours <- alive
-        -- The output is released by now; a failure to open or use it ends here.
-        when (ours && either (\(_ :: IOException) -> True) id lost) $
-          lose (touch >> alive)
+        case end of
+          Right Over -> pure ()
+          _ | not ours -> pure ()
+          _ -> do
+            pcmLost own
+            case end of
+              Right Stalled -> writeIORef proving True
+              _ -> pure ()
+            report True
+            again <- (+ retryAfter) <$> getMonotonicTime
+            more <- discard own (touch >> alive) ((>= again) <$> getMonotonicTime)
+            when more $ session True
       watch =
         timeout 200000 (readMVar done) >>= \case
           Just (Right ()) -> pure ()
@@ -145,29 +190,36 @@ runAudio output delay source = do
           Nothing -> do
             stale <- hung <$> getMonotonicTime <*> readIORef beat
             if stale
-              then writeIORef abandoned True >> lose (pure True)
+              then do
+                -- Not tried again: the thread left behind keeps its hold on SDL.
+                writeIORef abandoned True
+                pcmLost source
+                pcmMissing source True
+                void $ discard source (pure True) (pure False)
               else watch
   -- Never killed: that would wait for a call that may not return.
-  _ <- forkIOWithUnmask $ \unmask -> try (unmask worker) >>= putMVar done
+  _ <- forkIOWithUnmask $ \unmask -> try (unmask (session False)) >>= putMVar done
   watch `finally` writeIORef abandoned True
 
--- | True: the output failed. False: playback is over, or @keep@ said to leave.
-feed :: Sink -> Double -> PcmSource -> IO Bool -> IO Bool
-feed sink delay source keep = do
+data End = Over | Failed | Stalled
+
+-- | 'Over': playback is, or @keep@ said to leave.
+feed :: Device -> Double -> PcmSource -> IORef Bool -> (Bool -> IO ()) -> IO Bool -> IO End
+feed sink delay source proving report keep = do
   start <- getMonotonicTime
-  go (Stream Nothing 0 True Nothing start NotDrained)
+  go (Stream Nothing 0 True Nothing start NotDrained False start)
   where
     go st = do
       more <- keep
       if not more
-        then pure False
+        then pure Over
         else
           sinkQueued sink >>= \case
-            Nothing -> pure True
+            Nothing -> pure Failed
             Just queued -> do
               let room = max 0 (min chunkFrames (ceiling ((target - queued) * fromIntegral rate)))
               pcmRead source (sinkChannels sink) room >>= \case
-                Nothing -> pure False
+                Nothing -> pure Over
                 Just chunk -> step st queued chunk
 
     step st queued (pcm, samples) = do
@@ -190,15 +242,21 @@ feed sink delay source keep = do
               waiting = not paused && total > 0 && not taken
           forM_ (clockReport before seen latency pcm) $ \(pts, horizon) ->
             pcmHeard source (pcmSerial pcm) pts (pcmSpeed pcm) horizon
+          when taken $ writeIORef proving False
+          (gone, check) <-
+            if now >= stCheck st
+              then (,now + 1) <$> sinkMissing sink
+              else pure (stGone st, stCheck st)
+          report . (gone ||) =<< readIORef proving
           drain <- draining now total (latencyOf 0 (sinkBuffer sink) delay) pcm (if fresh then NotDrained else stDrain st)
           let since = if waiting then stSince st else now
           if now - since > stallLimit
-            then pure True
+            then pure Stalled
             else do
               -- Filling up: go round again at once.
               when (BS.null samples || total >= target) $ threadDelay 10000
-              go (Stream (Just (pcmSerial pcm)) total paused (Just gain) since drain)
-        _ -> pure True
+              go (Stream (Just (pcmSerial pcm)) total paused (Just gain) since drain gone check)
+        _ -> pure Failed
 
     -- At the end: flush, let the queue empty, then one latency, then say so.
     draining now total latency pcm drain
@@ -220,12 +278,15 @@ data Stream = Stream
     stGain :: Maybe Float,
     -- | Since when data has been waiting and none taken.
     stSince :: Double,
-    stDrain :: Drain
+    stDrain :: Drain,
+    -- | What 'sinkMissing' last said, and when to ask again.
+    stGone :: Bool,
+    stCheck :: Double
   }
 
 data Drain = NotDrained | Flushed | Emptied Double | Drained
 
-withOutput :: AudioOutput -> (Sink -> IO a) -> IO a
+withOutput :: AudioOutput -> (Device -> IO a) -> IO a
 withOutput NullOutput use = nullSink >>= use
 withOutput SdlOutput use = withSubSystem SDL_INIT_AUDIO $ do
   channels <- maybe 2 (clampChannels . audioChannels . fst) <$> sdlGetAudioDeviceFormat SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK
@@ -241,7 +302,7 @@ withOutput SdlOutput use = withSubSystem SDL_INIT_AUDIO $ do
           _ -> 0
         bytesPerSecond = fromIntegral (rate * channels * 4)
     use
-      Sink
+      Device
         { sinkChannels = channels,
           sinkBuffer = buffer,
           sinkPut = sdlPutAudioStreamData stream,
@@ -249,11 +310,12 @@ withOutput SdlOutput use = withSubSystem SDL_INIT_AUDIO $ do
           sinkClear = void (sdlClearAudioStream stream),
           sinkFlush = void (sdlFlushAudioStream stream),
           sinkPause = \p -> void ((if p then sdlPauseAudioStreamDevice else sdlResumeAudioStreamDevice) stream),
-          sinkGain = void . sdlSetAudioStreamGain stream
+          sinkGain = void . sdlSetAudioStreamGain stream,
+          sinkMissing = nothingAudible <$> (mapM sdlGetAudioDeviceName =<< sdlGetAudioPlaybackDevices)
         }
 
 -- | No device: a queue that empties in real time. Starts paused, like SDL's.
-nullSink :: IO Sink
+nullSink :: IO Device
 nullSink = do
   start <- getMonotonicTime
   state <- newIORef (0, start, True)
@@ -265,7 +327,7 @@ nullSink = do
            in ((queued', now, paused'), queued')
       seconds bytes = fromIntegral (BS.length bytes) / fromIntegral (rate * 2 * 4)
   pure
-    Sink
+    Device
       { sinkChannels = 2,
         sinkBuffer = 0,
         sinkPut = \bytes -> True <$ settle (\(q, p) -> (q + seconds bytes, p)),
@@ -273,5 +335,6 @@ nullSink = do
         sinkClear = void (settle (\(_, p) -> (0, p))),
         sinkFlush = pure (),
         sinkPause = \p -> void (settle (\(q, _) -> (q, p))),
-        sinkGain = \_ -> pure ()
+        sinkGain = \_ -> pure (),
+        sinkMissing = pure False
       }

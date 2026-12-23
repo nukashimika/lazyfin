@@ -193,9 +193,9 @@ makeAudioPostmixCallback = wrapAudioPostmixCallback
 foreign import ccall unsafe "SDL_GetNumAudioDrivers" c_sdlGetNumAudioDrivers :: IO CInt
 foreign import ccall unsafe "SDL_GetAudioDriver" c_sdlGetAudioDriver :: CInt -> IO CString
 foreign import ccall unsafe "SDL_GetCurrentAudioDriver" c_sdlGetCurrentAudioDriver :: IO CString
-foreign import ccall unsafe "SDL_GetAudioPlaybackDevices" c_sdlGetAudioPlaybackDevices :: Ptr CInt -> IO (Ptr SDLAudioDeviceID)
+foreign import ccall safe "SDL_GetAudioPlaybackDevices" c_sdlGetAudioPlaybackDevices :: Ptr CInt -> IO (Ptr SDLAudioDeviceID)
 foreign import ccall unsafe "SDL_GetAudioRecordingDevices" c_sdlGetAudioRecordingDevices :: Ptr CInt -> IO (Ptr SDLAudioDeviceID)
-foreign import ccall unsafe "SDL_GetAudioDeviceName" c_sdlGetAudioDeviceName :: SDLAudioDeviceID -> IO CString
+foreign import ccall safe "SDL_GetAudioDeviceName" c_sdlGetAudioDeviceName :: SDLAudioDeviceID -> IO CString
 foreign import ccall safe "SDL_GetAudioDeviceFormat" c_sdlGetAudioDeviceFormat :: SDLAudioDeviceID -> Ptr SDLAudioSpec -> Ptr CInt -> IO CBool
 foreign import ccall unsafe "SDL_GetAudioDeviceChannelMap" c_sdlGetAudioDeviceChannelMap :: SDLAudioDeviceID -> Ptr CInt -> IO (Ptr CInt)
 foreign import ccall safe "SDL_OpenAudioDevice" c_sdlOpenAudioDevice :: SDLAudioDeviceID -> Ptr SDLAudioSpec -> IO SDLAudioDeviceID

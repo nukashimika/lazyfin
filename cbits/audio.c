@@ -510,6 +510,27 @@ void lf_audio_set_lost(lf_audio *a) {
   atomic_store(&a->failed, 1);
 }
 
+/* Start afresh from where the picture is: what the decoder and tempo held is
+ * stale, and the next audio is padded up to with silence. */
+void lf_audio_set_found(lf_audio *a) {
+  if (!atomic_exchange(&a->lost, 0))
+    return;
+  set_failed(a);
+  if (atomic_load(&a->failed))
+    return;
+  if (a->codec)
+    avcodec_flush_buffers(a->codec);
+  swr_free(&a->swr);
+  graph_free(a);
+  a->pending_len = a->pending_at = 0;
+  a->have_output = 0;
+  a->in_end = a->media_end = NAN;
+  a->unclocked = 0;
+  double t = lf_clock_get(a->clock, a->serial);
+  if (!isnan(t))
+    a->skip_until = t;
+}
+
 void lf_audio_set_paused(lf_audio *a, int paused) {
   atomic_store(&a->paused, !!paused);
   lf_clock_set_paused(a->clock, paused);

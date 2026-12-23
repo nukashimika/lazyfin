@@ -11,13 +11,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CBITS = os.environ.get("CBITS", os.path.join(HERE, "..", "..", "cbits"))
 BUILD = os.environ.get("BUILD", "/tmp/lazyfin-audio-test")
 MEDIA = os.path.join(BUILD, "media")
-CASES = ["clock", "late", "speed", "end", "seek", "change", "broken", "lost"]
+CASES = ["clock", "late", "speed", "end", "seek", "change", "broken", "lost", "found"]
 
 
 def build():
     os.makedirs(BUILD, exist_ok=True)
     flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "libavformat", "libavcodec",
-                                     "libavfilter", "libavutil", "libswresample", "libpulse"], text=True).split()
+                                     "libavfilter", "libavutil", "libswresample"], text=True).split()
     binary = os.path.join(BUILD, "audio_test")
     subprocess.run(["gcc", "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", "-pthread", "-g",
                     *os.environ.get("CFLAGS", "").split(), "-I", CBITS, os.path.join(HERE, "audio_test.c"),

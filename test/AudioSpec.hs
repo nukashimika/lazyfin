@@ -4,6 +4,7 @@ import Control.Concurrent
 import Control.Monad
 import Data.ByteString qualified as BS
 import Data.IORef
+import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -31,7 +32,9 @@ source frames calls = do
               pure (Just (pcm {pcmEof = rest == 0, pcmSpeed = 1, pcmEnd = end}, BS.replicate (n * channels * 4) 0)),
         pcmHeard = \_ pts _ horizon -> note ("heard " <> show (pts >= -0.1 && horizon > 0)),
         pcmDrained = \_ -> note "drained" >> writeIORef finished True,
-        pcmLost = note "lost"
+        pcmLost = note "lost",
+        pcmFound = note "found",
+        pcmMissing = note . ("missing " <>) . show
       }
 
 spec :: Spec
@@ -80,7 +83,7 @@ spec = describe "Playback.Audio" $ do
                 if count < 3 then pcmRead src c n else pure Nothing
             }
     timeout 8000000 (runAudio NullOutput 0 hanging) `shouldReturn` Just ()
-    readIORef calls `shouldReturn` ["lost"]
+    readIORef calls `shouldReturn` ["missing True", "lost"]
     readIORef reads' `shouldReturn` 4
     putMVar stuck ()
 
@@ -105,3 +108,59 @@ spec = describe "Playback.Audio" $ do
     threadDelay 200000
     readIORef calls `shouldReturn` told
     readIORef reads' `shouldReturn` 4
+
+  it "takes an empty list or only the dummy output for no device" $ do
+    nothingAudible [] `shouldBe` True
+    nothingAudible [Just "Dummy Output"] `shouldBe` True
+    nothingAudible [Just "Dummy Output", Just "Speakers"] `shouldBe` False
+
+  it "tries a failed output again until it opens" $ do
+    calls <- newIORef []
+    src <- source 24000 calls
+    tries <- newIORef (0 :: Int)
+    let open :: (Device -> IO a) -> IO a
+        open use = do
+          n <- atomicModifyIORef' tries (\k -> (k + 1, k))
+          when (n < 2) $ ioError (userError "No sound output")
+          nullSink >>= use
+    timeout 10000000 (runAudioWith open 0 src) `shouldReturn` Just ()
+    seen <- filter ((/= "heard") . take 5) . reverse <$> readIORef calls
+    seen `shouldBe` ["lost", "missing True", "lost", "found", "missing False", "drained"]
+
+  it "warns while the device list is empty, and keeps playing into it" $ do
+    calls <- newIORef []
+    src <- source 144000 calls
+    gone <- newIORef True
+    _ <- forkIO $ threadDelay 500000 >> writeIORef gone False
+    let open :: (Device -> IO a) -> IO a
+        open use = nullSink >>= \sink -> use sink {sinkMissing = readIORef gone}
+    timeout 10000000 (runAudioWith open 0 src) `shouldReturn` Just ()
+    seen <- filter ((/= "heard") . take 5) . reverse <$> readIORef calls
+    seen `shouldBe` ["missing True", "missing False", "drained"]
+
+  it "keeps warning after a stall until the new output takes data" $ do
+    calls <- newIORef []
+    src <- source 4800000 calls
+    since <- newIORef Nothing
+    let stuck = do
+          sink <- nullSink
+          held <- newIORef 0
+          pure
+            sink
+              { sinkPut = \bytes -> True <$ modifyIORef' held (+ fromIntegral (BS.length bytes) / (48000 * 8)),
+                sinkQueued = Just <$> readIORef held
+              }
+        open :: (Device -> IO a) -> IO a
+        open use = stuck >>= use
+        ending =
+          src
+            { pcmFound = pcmFound src >> getMonotonicTime >>= writeIORef since . Just,
+              pcmRead = \c n -> do
+                now <- getMonotonicTime
+                readIORef since >>= \case
+                  Just at | now - at > 1.5 -> pure Nothing
+                  _ -> pcmRead src c n
+            }
+    timeout 15000000 (runAudioWith open 0 ending) `shouldReturn` Just ()
+    seen <- reverse <$> readIORef calls
+    seen `shouldBe` ["lost", "missing True", "found"]

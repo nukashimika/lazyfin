@@ -32,13 +32,14 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
 | N20 | As a user, I want to hear the file | audio | 5 | Doing | AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); output goes to the system default device only (stakeholder decision; choosing a device is not required) |
-| N21 | As a user, I want sound and picture in step | audio | 8 | Doing | `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms |
+| N21 | As a user, I want sound and picture in step | audio | 8 | Done | `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms |
 | N22 | As a user, I want music without a video surface | audio | 1 | Review | `playAudioOnly` draws nothing, including embedded cover art; song duration and end are reported; queue advances |
 | N23 | As a user, I want playback to survive the sound device | audio | 3 | Review | No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays |
 | N24 | As a user with surround speakers, I want every channel on its own speaker | audio | 3p | Review | A 5.1 file on a 5.1 sink puts each channel on its speaker; stereo and AUX sinks get a downmix (`test/engine/multichannel.py`); required before N50 |
 | N25 | As a user whose sound arrives late, I want to set an audio delay | tui, audio | 2p | Review | Settings > Playback > Audio delay, positive delays the sound (as in mpv and VLC), -500 to 200 ms in 50 ms steps, saved, applies from the next playback, honoured by both engines with the same sign. Not seen on screen, not heard on a device |
 | N26 | As a user with no audio device, I want to be told | tui, audio | 3p | Review | Banner shown from the engine reporting no sound until it clears or playback ends. Known limits: no retry until the next playback; a dummy-only sound server and a native device lost mid-playback are not detected; nothing checked while idle; not shown in the `--window` window. Not seen on screen, not tried with a real missing device |
-| N27 | As a user whose sound device goes away, I want sound to come back without restarting playback | audio | 5p | Todo | Both a device lost mid-playback and none at start are detected (N26 banner shown); when a default device is available again, sound resumes in the current playback, in sync, and the banner clears; playback never hangs meanwhile. Tested on private null sinks, never the real sound card |
+| N27 | As a user whose sound device goes away, I want sound to come back without restarting playback | audio | 5p | Doing | Both a device lost mid-playback and none at start are detected (N26 banner shown); when a default device is available again, sound resumes in the current playback, in sync, and the banner clears; playback never hangs meanwhile. Tested on private null sinks, never the real sound card |
+| N28 | As a user, I want the native sync offset to be right: native reads a steady ~40 ms earlier than mpv (suspect: `latencyOf` in `Playback.Audio` counts the device buffer; unproven, R16) | audio | 2p | Todo | Cause shown by measurement; native and mpv median offsets on the same rig and run agree within 20 ms, or the difference is explained and recorded; N21 limits still met |
 
 ## Sprint 3: controls, state and TUI
 
@@ -99,7 +100,10 @@ N64 (SDL2 binding, plan `MIGRATION_PLAN.md`) is superseded by N65: window and so
 
 **Evidence after the SDL3 move.** Committed in fb68edc; `qa` PASS with limits (MSG-0085): `ci.sh` 32/32 and 146/0,
 audio tests on private null sinks, window on a virtual display. Sync (N21) on SDL3: one run passed, one failed under
-load (MSG-0088); `libpulse` is still linked. Nothing has been tried on real hardware or a real server.
+load (MSG-0088), a quiet repeat (load 1.8) passed (R16); `qa`'s verdict is PASS (drift -42 to -46 ms over 20 minutes, the
+delayed control fails; null sink and virtual display), so N21 is Done. N65 stays Doing until the `libpulse` removal is
+committed. N27 is in progress, uncommitted (engine side present; `Playback.Native` part drafted, not
+built, MSG-0089). Nothing has been tried on real hardware or a real server.
 
 ## Scope rulings (Scrum Master)
 

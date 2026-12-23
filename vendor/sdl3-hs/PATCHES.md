@@ -14,7 +14,7 @@ Library only: no `examples/`, `test/` or `SDL3` submodule. The system SDL3 is li
   `SDL_OpenAudioDevice`, `SDL_CloseAudioDevice`, `SDL_OpenAudioDeviceStream`, `SDL_DestroyAudioStream`,
   `SDL_GetAudioDeviceFormat`, `SDL_GetAudioStreamDevice`, `SDL_PutAudioStreamData`, `SDL_GetAudioStreamQueued`,
   `SDL_FlushAudioStream`, `SDL_ClearAudioStream`, `SDL_SetAudioStreamGain`, `SDL_PauseAudioStreamDevice`,
-  `SDL_ResumeAudioStreamDevice`.
+  `SDL_ResumeAudioStreamDevice`, `SDL_GetAudioPlaybackDevices`, `SDL_GetAudioDeviceName`.
 
 `src/SDL3/Init.hsc`
 

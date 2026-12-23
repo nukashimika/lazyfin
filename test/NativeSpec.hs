@@ -11,6 +11,7 @@ import System.Timeout (timeout)
 import Test.Hspec
 
 import Core.Types
+import Playback.Audio
 import Playback.Native
 
 request :: PlayRequest
@@ -188,6 +189,34 @@ spec = describe "Playback.Native" $ do
     timeout 30000000 (playerWait player) >>= (`shouldSatisfy` isJust)
     readIORef given `shouldReturn` Just (negate delay)
 
+  it "shows and clears the no-device warning as the output reports it" $ fixture "sync.mkv" $ \file -> do
+    es <- withOutput file $ \source -> do
+      pcmMissing source True
+      threadDelay 400000
+      pcmMissing source False
+      threadDelay 400000
+    [b | AudioMissing b <- es] `shouldBe` [True, False]
+
+  -- An output that breaks and reopens within a moment is not a missing device.
+  it "does not warn for a lost output by itself" $ fixture "sync.mkv" $ \file -> do
+    es <- withOutput file $ \source -> do
+      pcmLost source
+      threadDelay 400000
+      pcmFound source
+    [b | AudioMissing b <- es] `shouldBe` []
+
+  it "gets samples from the engine again once the output is found" $ fixture "sync.mkv" $ \file -> do
+    heard <- newIORef (False, False)
+    _ <- withOutput file $ \source -> do
+      let samples = maybe False (not . BS.null . snd) <$> pcmRead source 2 4800
+          within n = samples >>= \got ->
+            if got || n == (0 :: Int) then pure got else threadDelay 10000 >> within (n - 1)
+      pcmLost source
+      whileLost <- samples
+      pcmFound source
+      within 200 >>= writeIORef heard . (whileLost,)
+    readIORef heard `shouldReturn` (False, True)
+
   it "says only Failed for a missing file" $ do
     (_, es) <- real "/nonexistent.mkv" 42 []
     es `shouldSatisfy` \case
@@ -198,6 +227,15 @@ spec = describe "Playback.Native" $ do
       let file = "/tmp/lazyfin-engine-fixtures/" <> name
       there <- doesFileExist file
       if there then act file else pendingWith "no engine fixtures"
+
+    -- The end of a file, with @first@ run on the sound source before the null output takes over.
+    withOutput file first = do
+      seen <- newIORef []
+      let run = runSound defaultNativeConfig
+          cfg = defaultNativeConfig {nullAudio = True, runSound = \output d source -> first source >> run output d source}
+      player <- startNativeWith cfg request {playUrl = fromString file, playStart = 18} (\e -> modifyIORef' seen (<> [e]))
+      timeout 30000000 (playerWait player) >>= (`shouldSatisfy` isJust)
+      readIORef seen
 
     real = realIn (320, 180)
 

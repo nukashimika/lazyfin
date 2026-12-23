@@ -254,6 +254,7 @@ foreign import ccall safe "lf_pcm_read"
 foreign import ccall safe "lf_pcm_heard" lfPcmHeard :: Ptr Handle -> CUInt -> CDouble -> CDouble -> CDouble -> IO ()
 foreign import ccall safe "lf_pcm_drained" lfPcmDrained :: Ptr Handle -> CUInt -> IO ()
 foreign import ccall safe "lf_pcm_lost" lfPcmLost :: Ptr Handle -> IO ()
+foreign import ccall safe "lf_pcm_found" lfPcmFound :: Ptr Handle -> IO ()
 foreign import ccall safe "lf_video_next"
   lfVideoNext :: Ptr Handle -> Ptr Word8 -> CSize -> Ptr CInt -> Ptr CInt -> CInt -> IO CInt
 
@@ -347,7 +348,7 @@ wrap play h = do
                 else pure (if got == 0 then NoPicture else NoMore),
         engineSound = do
           let source = pcmSource open h
-          play source {pcmLost = writeIORef noDevice True >> pcmLost source},
+          play source {pcmMissing = writeIORef noDevice},
         engineStop = lfStop h,
         engineClose = modifyMVar_ open (\_ -> pure False) >> lfClose h
       }
@@ -372,7 +373,10 @@ pcmSource open h =
       pcmHeard = \serial pts speed horizon ->
         whileOpen () $ lfPcmHeard h (fromIntegral serial) (realToFrac pts) (realToFrac speed) (realToFrac horizon),
       pcmDrained = whileOpen () . lfPcmDrained h . fromIntegral,
-      pcmLost = whileOpen () (lfPcmLost h)
+      pcmLost = whileOpen () (lfPcmLost h),
+      pcmFound = whileOpen () (lfPcmFound h),
+      -- The banner's, not the engine's: 'wrap' listens.
+      pcmMissing = \_ -> pure ()
     }
   where
     whileOpen closed act = withMVar open $ \yes -> if yes then act else pure closed

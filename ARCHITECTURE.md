@@ -10,8 +10,7 @@ nothing plays end to end yet.** [docs/DESIGN.md](docs/DESIGN.md) describes the m
 The engine is C (FFmpeg structs and threads are safer there than through hand-written bindings). Haskell
 (`Playback.Native`, a `StartPlayer`) **pulls**: C never calls into Haskell. Pictures go through the existing
 `Terminal.Graphics` kitty path; only `--window` uses a window of our own. Window and sound output are SDL3, through the
-Haskell `sdl3` package (`sdl3-hs`). Both are ported in the working tree; neither is reviewed, and `libpulse` is
-still linked until the sync check passes on SDL3.
+Haskell `sdl3` package (`sdl3-hs`). We do not link `libpulse`.
 
 ```
           demux ──packets──> video queue ──> [Haskell pump: lf_video_next] ──> Graphics
@@ -69,10 +68,9 @@ libass draws on the pump thread, under `subtitle.c`'s own lock.
 
 Approved by the stakeholder: C decodes and `Playback.Audio` feeds SDL3; latency is estimated, plus a manual delay;
 `sdl3-hs` is a patched local copy. SDL chooses the backend (unless the stakeholder objects). Output goes to the system
-default device only: choosing a device is not a requirement (stakeholder), and SDL3 ignores `PULSE_SINK`. `libpulse` leaves the
-build after the sync check passes on SDL3.
+default device only: choosing a device is not a requirement (stakeholder), and SDL3 ignores `PULSE_SINK`.
 
-**No `libpulse` in the build** from then on: it leaves `lazyfin.cabal`, the C sources and the harness link lists. SDL3 itself loads
+**No `libpulse` in the build**: not in `lazyfin.cabal`, the C sources or the harness link lists. SDL3 itself loads
 PipeWire, `libpulse` or ALSA at run time, whichever it uses; that is SDL's dependency, not ours. The one thing SDL3
 cannot replace is the **output latency query** (`pa_stream_get_latency`); see Delay below. Also coarser: speaker
 positions are inferred from the channel count. The test rigs keep `pactl` and FFmpeg's `pulse` input to make and record

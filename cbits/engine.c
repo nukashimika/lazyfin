@@ -783,6 +783,15 @@ void lf_pcm_lost(lf_engine *e) {
   unlock(e);
 }
 
+void lf_pcm_found(lf_engine *e) {
+  if (!e->audio)
+    return;
+  lf_audio_set_found(e->audio);
+  lock(e);
+  news(e);
+  unlock(e);
+}
+
 void lf_select_track(lf_engine *e, int kind, int id) {
   lock(e);
   if (kind == LF_SUBTITLE && id >= 0 && e->state != LF_ENDED) {

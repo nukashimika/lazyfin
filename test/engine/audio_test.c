@@ -6,6 +6,7 @@
 #include <libavformat/avformat.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,6 +85,8 @@ typedef struct {
   lf_clock *clock;
   lf_audio *audio;
   pthread_t output;
+  atomic_int find; /* ask the reading thread to call set_found */
+  float peak;      /* loudest sample read since then */
 } rig;
 
 /* The caller's side of lf_audio_read, as Playback.Audio does it, into a queue
@@ -101,8 +104,14 @@ static void *output(void *arg) {
     at = t;
     int room = (int)((0.2 - queued) * LF_PCM_RATE);
     lf_pcm p;
+    if (atomic_exchange(&r->find, 0)) {
+      lf_audio_set_found(r->audio);
+      r->peak = 0;
+    }
     if (lf_audio_read(r->audio, samples, room > 4800 ? 4800 : room, 2, &p, 5) != LF_OK)
       return NULL;
+    for (int i = 0; i < p.frames * 2; i++)
+      r->peak = fmaxf(r->peak, fabsf(samples[i]));
     int fresh = !started || p.serial != serial;
     int taken = !fresh && queued < before;
     if (fresh)
@@ -243,6 +252,10 @@ static void cases(const char *name, const char *dir) {
     nap(1500);
     expect(lf_audio_failed(r.audio), "reports failure", 0);
     expect(queued(r.q) == 0, "queue consumed", queued(r.q));
+    lf_audio_set_lost(r.audio);
+    r.find = 1;
+    nap(100);
+    expect(lf_audio_failed(r.audio), "finding an output does not mend the decoder", 0);
     down(&r);
   } else if (!strcmp(name, "lost")) { /* no sound output */
     up(&r);
@@ -262,6 +275,26 @@ static void cases(const char *name, const char *dir) {
     expect(queued(r.q) == 0, "but not for ever without one", queued(r.q));
     expect(isnan(lf_clock_get(r.clock, 1)), "leaves the clock to the video", 0);
     near("close", down(&r), 0, 0.2);
+  } else if (!strcmp(name, "found")) { /* the output comes back */
+    up(&r);
+    demux(r.q, FIXTURE("sync.mkv"), 0);
+    nap(1000);
+    r.find = 1; /* nothing was lost: no effect */
+    nap(500);
+    near("found without a loss changes nothing", lf_clock_get(r.clock, 0), 1.5, 0.3);
+    lf_audio_set_lost(r.audio);
+    double at = lf_clock_get(r.clock, 0), t = mono();
+    lf_clock_set(r.clock, 0, at, 1, INFINITY); /* as the video side takes over */
+    nap(3000);
+    r.find = 1;
+    nap(300);
+    expect(!lf_audio_failed(r.audio), "no longer reports failure", 0);
+    nap(1700);
+    near("carries on where the picture is, no jump back", lf_clock_get(r.clock, 0), at + mono() - t, 0.3);
+    nap(1500);
+    near("and keeps time", lf_clock_get(r.clock, 0), at + mono() - t, 0.3);
+    expect(r.peak > 0.05, "sound again", r.peak);
+    down(&r);
   } else {
     expect(0, "unknown case", 0);
   }

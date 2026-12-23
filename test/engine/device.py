@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Playback.Audio on real SDL3 output, which the null output cannot show: speed through play, pause and seek,
-a server with no sink, and a server that hangs. Silent: a private sound server with null sinks only.
+a server with no sink, a sink that comes
+and goes, and a server that restarts or hangs. Silent: a private sound server with null sinks only.
 
   device.py     exit 0: all passed"""
-import os, signal, sys, tempfile
+import os, signal, sys, tempfile, time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -82,12 +83,68 @@ def hung(binary, media):
         check(took < 3, "hung server: quits", f"{took:.1f} s")
 
 
+def back(server, player, what, seconds=8):
+    """After the sink `silent` is there: the warning goes, sound is on it, media keeps pace."""
+    events = player.listen(seconds)
+    check(missing(events) == ["False"], f"{what}: warning cleared", missing(events))
+    check(server.playing_into() == {"silent"}, f"{what}: playing into the sink", server.playing_into())
+    r = rate(events[len(events) // 2:])
+    check(0.9 < r < 1.1, f"{what}: media seconds per second", f"{r:.2f}")
+
+
+def late_sink(binary, media):
+    with Server() as server:
+        player = Player(server, binary, media)
+        player.say("resume")
+        player.listen(4)
+        server.add_sink("silent", ["FL", "FR"])
+        back(server, player, "sink plugged in late")
+        check(player.quit() < 2, "sink plugged in late: quits", "ok")
+
+
+def unplugged(binary, media):
+    with Server() as server:
+        server.add_sink("silent", ["FL", "FR"])
+        player = start(server, binary, media)
+        player.listen(2)
+        server.remove_sink("silent")
+        events = player.listen(4)
+        check(missing(events) == ["True"], "unplugged: sound reported missing", missing(events))
+        r = rate(events[len(events) // 2:])
+        check(0.9 < r < 1.1, "unplugged: playback goes on", f"{r:.2f}")
+        server.add_sink("silent", ["FL", "FR"])
+        back(server, player, "plugged back")
+        check(player.quit() < 2, "plugged back: quits", "ok")
+
+
+def restarted(binary, media):
+    with Server() as server:
+        server.add_sink("silent", ["FL", "FR"])
+        player = start(server, binary, media)
+        player.listen(2)
+        server.server.kill()
+        server.server.wait()
+        time.sleep(1)
+        server.server = server.start("pipewire")
+        time.sleep(0.5)
+        server.start("wireplumber")
+        time.sleep(1)
+        server.check()
+        server.add_sink("silent", ["FL", "FR"])
+        events = player.listen(16)
+        check(missing(events) == ["True", "False"], "server restarted: warned, then cleared", missing(events))
+        check(server.playing_into() == {"silent"}, "server restarted: playing into the sink", server.playing_into())
+        r = rate(events[-6:])
+        check(0.9 < r < 1.1, "server restarted: media seconds per second", f"{r:.2f}")
+        check(player.quit() < 2, "server restarted: quits", "ok")
+
+
 def main():
     binary = driver()
     with tempfile.TemporaryDirectory(prefix="lazyfin-device-") as tmp:
         media = os.path.join(tmp, "clip.mkv")
         clip(media, 90)
-        for case in (speed, no_sink, hung):
+        for case in (speed, no_sink, late_sink, unplugged, restarted, hung):
             case(binary, media)
     print("FAILED: " + ", ".join(failed) if failed else "passed")
     return bool(failed)
