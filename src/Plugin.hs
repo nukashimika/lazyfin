@@ -24,11 +24,11 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Char (isControl)
 import Data.Foldable (for_)
 import Data.IORef
-import Data.List (sort)
-import Data.Maybe (fromMaybe)
+import Data.List (sort, sortOn)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (decodeUtf8Lenient, encodeUtf8)
+import Data.Text.Encoding (decodeUtf8', decodeUtf8Lenient, encodeUtf8)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import qualified Data.Vector as V
 import GHC.Clock (getMonotonicTimeNSec)
@@ -49,7 +49,8 @@ limit :: Int
 limit = 2000000
 
 data Host = Host
-  { queues :: [Chan Value] -- ^ one per plugin
+  { queues :: [Chan (Maybe Value)] -- ^ one per plugin; Nothing: no more will come
+  , ended :: [MVar ()] -- ^ filled when that plugin is finished with
   , children :: IORef [ProcessHandle]
   , current :: IORef (Maybe Player)
   , prepared :: IORef (Maybe (Text, [Pair])) -- ^ what was last asked for, by its URL
@@ -64,21 +65,30 @@ loadPlugins :: FilePath -> [String] -> FilePath -> IO Host
 loadPlugins program args dir = do
   present <- doesDirectoryExist dir
   files <- if present then sort . filter ((== ".lua") . takeExtension) <$> listDirectory dir else pure []
-  host <- Host [] <$> newIORef [] <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
+  host <- Host [] [] <$> newIORef [] <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
   running <- forM files $ \file -> do
     queue <- newChan
-    void . forkIO $ serve host (T.pack (takeBaseName file)) program (args ++ [dir </> file]) queue
-    pure queue
-  pure host{queues = running}
+    over <- newEmptyMVar
+    writeChan queue (Just (eventMessage "launch" []))
+    void $ forkFinally (serve host (T.pack (takeBaseName file)) program (args ++ [dir </> file]) queue) (\_ -> putMVar over ())
+    pure (queue, over)
+  pure host{queues = map fst running, ended = map snd running}
 
+eventMessage :: Text -> [Pair] -> Value
+eventMessage event fields = object ["event" .= event, "data" .= object fields]
+
+-- | Say goodbye, wait a moment for what is still queued, then kill what is left.
 closePlugins :: Host -> IO ()
-closePlugins host = readIORef (children host) >>= mapM_ kill
+closePlugins host = do
+  for_ (queues host) $ \queue -> writeChan queue (Just (eventMessage "quit" [])) >> writeChan queue Nothing
+  void . timeout limit $ mapM_ readMVar (ended host)
+  readIORef (children host) >>= mapM_ kill
 
 kill :: ProcessHandle -> IO ()
 kill child = getPid child >>= mapM_ (\pid -> void (try (signalProcess sigKILL pid) :: IO (Either IOException ())))
 
 -- | One plugin's life: start it, hand it events one at a time, drop it when it fails.
-serve :: Host -> Text -> FilePath -> [String] -> Chan Value -> IO ()
+serve :: Host -> Text -> FilePath -> [String] -> Chan (Maybe Value) -> IO ()
 serve host name program args queue =
   try live >>= \case
     Left (e :: IOException) -> off (T.pack (show e))
@@ -86,10 +96,11 @@ serve host name program args queue =
   where
     off why = notify host ("Plugin " <> name <> " is off: " <> why)
     live = withFile "/dev/null" WriteMode $ \nowhere -> do
+      -- A group of its own: a closing terminal must not end it before it hears "quit".
       (Just to, Just from, _, child) <-
         createProcess
           (proc program args)
-            {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle nowhere, close_fds = True}
+            {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle nowhere, close_fds = True, create_group = True}
       atomicModifyIORef' (children host) ((,()) . (child :))
       let send message = B.hPut to (BL.toStrict (encode message) <> "\n") >> hFlush to
           -- Its answers to the last thing sent; False when it is finished with.
@@ -109,10 +120,11 @@ serve host name program args queue =
                   | Just question <- field said "ask" -> answer host question >>= send >> heard remaining
                   | otherwise -> obey said >> heard remaining
                 Nothing -> False <$ off "it made no sense"
-          events = do
-            readChan queue >>= send
-            going <- heard limit
-            when going events
+          events =
+            readChan queue >>= mapM_ (\message -> do
+              send message
+              going <- heard limit
+              when going events)
       (heard limit >>= \ready -> when ready events)
         `finally` (kill child >> waitForProcess child >> (try (hClose to) :: IO (Either IOException ())))
     field :: (FromJSON a) => Object -> Key.Key -> Maybe a
@@ -124,6 +136,12 @@ serve host name program args queue =
             Just "seek" -> SeekTo <$> field said "value"
             Just "seek_by" -> SeekBy <$> field said "value"
             Just "stop" -> Just Quit
+            Just "speed" -> SetSpeed <$> field said "value"
+            Just "volume" -> SetVolume . round <$> (field said "value" :: Maybe Double)
+            Just "toggle_mute" -> Just ToggleMute
+            Just "chapter_by" -> ChapterStep <$> field said "value"
+            Just "audio" -> SelectTrack AudioTrack <$> field said "value"
+            Just "subtitle" -> SelectTrack SubtitleTrack <$> field said "value"
             _ -> Nothing
       for_ command $ \c -> readIORef (current host) >>= mapM_ (\p -> playerCommand p c)
 
@@ -161,6 +179,8 @@ describe item =
     ++ ["series_id" .= ident n | Just n <- [itemSeriesId item]]
     ++ ["season" .= n | Just n <- [itemSeason item]]
     ++ ["episode" .= n | Just n <- [itemEpisode item]]
+    ++ ["imdb" .= n | Just n <- [itemImdb item]]
+    ++ ["tmdb" .= n | Just n <- [itemTmdb item]]
   where
     ident (ItemId i) = i
 
@@ -184,12 +204,23 @@ hookPlayer host start request emit
   | otherwise = do
       -- Position, and pause, as last reported: at most one "progress" a second.
       seen <- newIORef (playStart request, False, Nothing :: Maybe Double)
+      previous <- newIORef Nothing
       known <- readIORef (prepared host)
       let item = ("title" .= playTitle request) : concat [fields | Just (url, fields) <- [known], url == playUrl request]
           send :: Text -> [Pair] -> IO ()
-          send event fields =
-            let message = object ["event" .= event, "data" .= object (item ++ fields)]
-             in mapM_ (`writeChan` message) (queues host)
+          send event fields = mapM_ (`writeChan` Just (eventMessage event (item ++ fields))) (queues host)
+          chosen kind s = listToMaybe [trackId t | t <- statusTracks s, trackKind t == kind, trackSelected t]
+          changes old s = do
+            let selection x = (chosen AudioTrack x, chosen SubtitleTrack x)
+            -- Tracks turning up for the first time are not a change.
+            when (not (null (statusTracks old)) && selection old /= selection s) $
+              send "track" $
+                ["audio" .= i | Just i <- [chosen AudioTrack s]] ++ ["subtitle" .= i | Just i <- [chosen SubtitleTrack s]]
+            when (statusSpeed old /= statusSpeed s) $ send "speed" ["speed" .= statusSpeed s]
+            when (statusVolume old /= statusVolume s) $ send "volume" ["volume" .= statusVolume s]
+            when (statusChapter old /= statusChapter s) $ for_ (statusChapter s) $ \i ->
+              send "chapter" $
+                ("chapter" .= (i + 1)) : ["chapter_name" .= chapterName c | c <- take 1 (drop i (playChapters request))]
           watched event = do
             case event of
               Status s -> do
@@ -201,6 +232,7 @@ hookPlayer host start request emit
                 writeIORef (playback host) (Just (item ++ fields ++ detail s))
                 when (paused /= wasPaused) $ send (if paused then "pause" else "resume") fields
                 when due $ send "progress" fields
+                atomicModifyIORef' previous (Just s,) >>= mapM_ (`changes` s)
                 writeIORef seen (at, paused, if due then Just at else told)
               Ended reason -> do
                 (at, _, _) <- readIORef seen
@@ -306,13 +338,66 @@ push = \case
       whole = round n
   Bool b -> Lua.pushboolean b
   Object fields -> do
+    deeper
     Lua.newtable
     for_ (KeyMap.toList fields) $ \(key, value) ->
       push value >> Lua.setfield (-2) (Lua.Name (encodeUtf8 (Key.toText key)))
   Array values -> do
+    deeper
     Lua.newtable
     for_ (zip [1 ..] (V.toList values)) $ \(i, value) -> push value >> Lua.rawseti (-2) i
   Null -> Lua.pushnil
+  where
+    deeper = Lua.checkstack 3 >>= \room -> unless room (Lua.failLua "nested too deeply")
+
+{- | The value on top of the stack as JSON. A table counting from 1 is an array,
+any other an object. The depth limit also catches a table that holds itself.
+-}
+peekJson :: Int -> L (Either Text Value)
+peekJson depth =
+  Lua.ltype (-1) >>= \case
+    Lua.TypeNil -> pure (Right Null)
+    Lua.TypeBoolean -> Right . Bool <$> Lua.toboolean (-1)
+    Lua.TypeNumber ->
+      Lua.tointeger (-1) >>= \case
+        Just n -> pure (Right (toJSON (fromIntegral n :: Integer)))
+        Nothing -> do
+          n <- maybe 0 realToFrac <$> Lua.tonumber (-1)
+          pure $ if isNaN n || isInfinite n then Left "not a finite number" else Right (toJSON (n :: Double))
+    Lua.TypeString -> fmap String <$> text
+    Lua.TypeTable
+      | depth > 0 -> do
+          room <- Lua.checkstack 3
+          if room then Lua.absindex (-1) >>= \table -> Lua.pushnil >> fields table [] else pure tooDeep
+      | otherwise -> pure tooDeep
+    _ -> pure (Left "only tables, strings, numbers and booleans can be encoded")
+  where
+    tooDeep = Left "nested too deeply"
+    text = Lua.tostring (-1) >>= \raw -> pure (maybe (Left "not UTF-8 text") Right (raw >>= either (const Nothing) Just . decodeUtf8'))
+    fields table found =
+      Lua.next table >>= \case
+        False -> pure (shape found)
+        True -> do
+          value <- peekJson (depth - 1)
+          Lua.pop 1
+          -- tostring on a number key would change it under 'Lua.next'.
+          key <-
+            Lua.ltype (-1) >>= \case
+              Lua.TypeString -> fmap Right <$> text
+              Lua.TypeNumber -> maybe (Left badKey) (Right . Left) <$> Lua.tointeger (-1)
+              _ -> pure (Left badKey)
+          case (,) <$> key <*> value of
+            Left why -> pure (Left why)
+            Right pair -> fields table (pair : found)
+    badKey = "table keys must be strings, or count from 1"
+    shape found
+      | not (null found), Just numbered <- traverse (\(k, v) -> (,v) <$> either Just (const Nothing) k) found
+      , let ordered = sortOn fst numbered
+      , map fst ordered == take (length ordered) [1 ..] =
+          Right (Array (V.fromList (map snd ordered)))
+      | Just named <- traverse (\(k, v) -> (,v) . Key.fromText <$> either (const Nothing) Just k) found =
+          Right (object named)
+      | otherwise = Left badKey
 
 -- | Compile and run a chunk.
 run :: B.ByteString -> B.ByteString -> L ()
@@ -339,16 +424,37 @@ setUp ask = do
   register "__seek" $ number "seek"
   register "__seek_by" $ number "seek_by"
   register "__stop" $ command "stop" []
-  Lua.pushHaskellFunction (Lua.liftIO getPOSIXTime >>= \t -> 1 <$ Lua.pushnumber (realToFrac t)) >> Lua.setglobal "__now"
+  register "__speed" $ number "speed"
+  register "__volume" $ number "volume"
+  register "__toggle_mute" $ command "toggle_mute" []
+  register "__chapter_by" $ Lua.tointeger 1 >>= mapM_ (\n -> command "chapter_by" ["value" .= (fromIntegral n :: Int)])
+  register "__audio" $ track "audio"
+  register "__subtitle" $ track "subtitle"
   -- A value, or nil and why not.
-  Lua.pushHaskellFunction
-    ( Lua.tostring 1 >>= \question ->
-        Lua.liftIO (ask (maybe "" decodeUtf8Lenient question)) >>= \case
-          Right value -> 1 <$ push value
-          Left why -> 2 <$ (Lua.pushnil >> Lua.pushstring (encodeUtf8 why))
-    )
-    >> Lua.setglobal "__ask"
+  function "__decode" $
+    Lua.tostring 1 >>= \case
+      Nothing -> failure "not a string"
+      Just raw -> either (failure . T.pack) success (eitherDecodeStrict raw)
+  function "__encode" $ do
+    Lua.settop 1
+    peekJson 100 >>= either failure (\v -> 1 <$ Lua.pushstring (BL.toStrict (encode v)))
+  Lua.pushHaskellFunction (Lua.liftIO getPOSIXTime >>= \t -> 1 <$ Lua.pushnumber (realToFrac t)) >> Lua.setglobal "__now"
+  function "__ask" $
+    Lua.tostring 1 >>= \question ->
+      Lua.liftIO (ask (maybe "" decodeUtf8Lenient question)) >>= either failure success
   where
+    function :: Lua.Name -> L Lua.NumResults -> L ()
+    function n f = Lua.pushHaskellFunction f >> Lua.setglobal n
+    success v = 1 <$ push v
+    failure :: Text -> L Lua.NumResults
+    failure why = 2 <$ (Lua.pushnil >> Lua.pushstring (encodeUtf8 why))
+    -- nil or nothing turns the track off; anything else but an id does nothing.
+    track :: Text -> L ()
+    track c = do
+      off <- Lua.isnoneornil 1
+      chosen <- Lua.tointeger 1
+      let value = fromIntegral <$> chosen :: Maybe Int
+      when (off || isJust value) $ command c ["value" .= value]
     register :: Lua.Name -> L () -> L ()
     register n f = Lua.pushHaskellFunction (0 <$ f) >> Lua.setglobal n
     number :: Text -> L ()
@@ -358,12 +464,16 @@ setUp ask = do
 
 prelude :: B.ByteString
 prelude =
-  "local handlers = { start = {}, progress = {}, pause = {}, resume = {}, ['end'] = {} }\n\
+  "local handlers = { start = {}, progress = {}, pause = {}, resume = {}, ['end'] = {},\n\
+  \  track = {}, speed = {}, volume = {}, chapter = {}, launch = {}, quit = {} }\n\
   \lazyfin = {\n\
   \  api = 0,\n\
   \  notify = __notify,\n\
   \  now = __now,\n\
-  \  player = { pause = __pause, seek = __seek, seek_by = __seek_by, stop = __stop },\n\
+  \  player = { pause = __pause, seek = __seek, seek_by = __seek_by, stop = __stop, speed = __speed,\n\
+  \    volume = __volume, toggle_mute = __toggle_mute, chapter_by = __chapter_by, audio = __audio,\n\
+  \    subtitle = __subtitle },\n\
+  \  json = { encode = __encode, decode = __decode },\n\
   \  on = function(event, fn)\n\
   \    local list = handlers[event]\n\
   \    if not list then error('unknown event ' .. tostring(event), 2) end\n\
@@ -375,4 +485,5 @@ prelude =
   \function __emit(event, data)\n\
   \  for _, fn in ipairs(handlers[event] or {}) do fn(data) end\n\
   \end\n\
-  \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n"
+  \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
+  \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __encode, __decode = nil\n"

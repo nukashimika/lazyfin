@@ -2,6 +2,7 @@ module PluginSpec (spec) where
 
 import Control.Concurrent
 import Control.Exception (bracket, finally)
+import Control.Monad (replicateM)
 import Data.List (sort)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -24,7 +25,10 @@ request = PlayRequest "http://unused" (Secret "") 5 "A film" [] DirectPlay [] No
 
 -- | Play through the given scripts: emit events, and wait for what comes back.
 playing :: [(FilePath, String)] -> ((PlayerEvent -> IO ()) -> IO Text -> IO PlayerCommand -> IO a) -> IO a
-playing scripts body =
+playing scripts body = hosting scripts (\_ -> body)
+
+hosting :: [(FilePath, String)] -> (Host -> (PlayerEvent -> IO ()) -> IO Text -> IO PlayerCommand -> IO a) -> IO a
+hosting scripts body =
   bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
     mapM_ (\(f, s) -> writeFile (dir </> f) s) scripts
     program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
@@ -39,7 +43,7 @@ playing scripts body =
     _ <- hookPlayer host fake request (\_ -> pure ())
     emit <- takeMVar events
     let next chan = timeout 5000000 (readChan chan) >>= maybe (fail "nothing came") pure
-    body emit (next said) (next told) `finally` closePlugins host
+    body host emit (next said) (next told) `finally` closePlugins host
 
 status :: Double -> Bool -> PlayerEvent
 status at paused = Status (PlayerStatus at (Just 100) paused [] 1 100 Nothing)
@@ -57,6 +61,52 @@ spec = describe "plugins" $ do
       told `shouldReturn` SeekTo 42
       emit (Ended Stopped)
       said `shouldReturn` "stopped at 7"
+
+  it "can control speed, volume, tracks and chapters" $ do
+    let script =
+          "lazyfin.on('start', function()\n\
+          \  local p = lazyfin.player\n\
+          \  p.speed(1.5) p.volume(30) p.toggle_mute() p.audio(2) p.audio('x') p.subtitle(nil) p.chapter_by(-1)\n\
+          \end)\n"
+    playing [("a.lua", script)] (\_ _ told -> replicateM 6 told)
+      `shouldReturn` [ SetSpeed 1.5, SetVolume 30, ToggleMute, SelectTrack AudioTrack (Just 2)
+                     , SelectTrack SubtitleTrack Nothing, ChapterStep (-1)
+                     ]
+
+  it "are told when the track, speed, volume or chapter changes" $ do
+    let script =
+          "lazyfin.on('track', function(e) lazyfin.notify('track ' .. e.audio .. ' ' .. tostring(e.subtitle)) end)\n\
+          \lazyfin.on('speed', function(e) lazyfin.notify('speed ' .. e.speed) end)\n\
+          \lazyfin.on('volume', function(e) lazyfin.notify('volume ' .. e.volume) end)\n\
+          \lazyfin.on('chapter', function(e) lazyfin.notify('chapter ' .. e.chapter) end)\n"
+        audio i = [Track i AudioTrack "" True Nothing]
+    playing [("a.lua", script)] $ \emit said _ -> do
+      emit (Status (PlayerStatus 1 Nothing False (audio 1) 1 100 (Just 0)))
+      emit (Status (PlayerStatus 2 Nothing False (audio 2) 1.5 40 (Just 1)))
+      replicateM 4 said `shouldReturn` ["track 2 nil", "speed 1.5", "volume 40", "chapter 2"]
+
+  it "hear Lazyfin start and quit, without holding it up" $ do
+    let script =
+          "lazyfin.on('launch', function() lazyfin.notify('launch') end)\n\
+          \lazyfin.on('end', function(e) lazyfin.notify(e.reason) end)\n\
+          \lazyfin.on('quit', function() lazyfin.notify('quit') end)\n"
+        stuck = "lazyfin.on('quit', function() while true do end end)"
+    hosting [("a.lua", script), ("b.lua", stuck)] $ \host emit said _ -> do
+      said `shouldReturn` "launch"
+      -- As quitting during playback goes: the player ends, then the plugins close.
+      emit (Ended Stopped)
+      timeout 3000000 (closePlugins host) `shouldReturn` Just ()
+      replicateM 2 said `shouldReturn` ["stopped", "quit"]
+
+  it "can encode and decode JSON" $ do
+    let script =
+          "local j = lazyfin.json\n\
+          \local v = j.decode('{\"a\":[1,2.5,true,\"x\"]}')\n\
+          \lazyfin.notify(j.encode(v))\n\
+          \local loop = {} loop.loop = loop\n\
+          \lazyfin.notify(tostring(j.decode('{') or j.encode(loop) or j.encode({string.len}) or j.encode({1, a = 2})))\n"
+    playing [("a.lua", script)] (\_ said _ -> replicateM 2 said)
+      `shouldReturn` ["{\"a\":[1,2.5,true,\"x\"]}", "nil"]
 
   it "have the string, table and math libraries" $ do
     let script = "lazyfin.notify(table.concat({string.upper('a'), ('b'):rep(2), math.floor(1.5)}))"

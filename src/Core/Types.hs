@@ -48,6 +48,8 @@ data Item = Item
   , itemStart :: Maybe UTCTime -- ^ programmes and recordings
   , itemEnd :: Maybe UTCTime
   , itemTimerId :: Maybe Text -- ^ set when a recording is scheduled
+  , itemImdb :: Maybe Text
+  , itemTmdb :: Maybe Text
   }
   deriving stock (Eq, Show)
 

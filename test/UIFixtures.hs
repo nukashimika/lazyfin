@@ -7,7 +7,7 @@ import Core.Types
 
 movie :: Text -> Item
 movie name =
-  Item (ItemId name) name Movie Nothing Nothing (Just 6000) 0 False Nothing Nothing Nothing [] Nothing Nothing Nothing Nothing False Nothing Nothing Nothing Nothing Nothing Nothing
+  Item (ItemId name) name Movie Nothing Nothing (Just 6000) 0 False Nothing Nothing Nothing [] Nothing Nothing Nothing Nothing False Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
 
 allowed, forbidden :: Capabilities
 allowed = Capabilities True True True True "10.11.0"

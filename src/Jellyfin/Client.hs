@@ -370,7 +370,7 @@ jellyfinBackend dir = do
       A.Success x -> Right x
       A.Error m -> Left (BadResponse (T.pack m))
     searchable = "Movie,Series,Episode,Video,BoxSet,MusicArtist,MusicAlbum,Audio,Playlist"
-    fields = ("fields", "Overview,Genres,ChannelInfo")
+    fields = ("fields", "Overview,Genres,ChannelInfo,ProviderIds")
     supported v = case map (T.takeWhile (`elem` ['0' .. '9'])) (T.splitOn "." v) of
       major : minor : _ -> (number' major, number' minor) >= (10, 9)
       _ -> False

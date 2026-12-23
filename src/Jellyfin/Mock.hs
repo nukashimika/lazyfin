@@ -353,6 +353,8 @@ blank ident name kind =
     , itemStart = Nothing
     , itemEnd = Nothing
     , itemTimerId = Nothing
+    , itemImdb = Nothing
+    , itemTmdb = Nothing
     }
 
 mockCatalog :: UTCTime -> [Entry]

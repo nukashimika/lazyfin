@@ -10,8 +10,9 @@ lazyfin.on("start", function(e)
 end)
 ```
 
-Every event has `title` and, for anything from your library, `id`, `kind`, `name`, `user`, and where they apply
-`year`, `series`, `series_id`, `season` and `episode`.
+Every playback event has `title` and, for anything from your library, `id`, `kind`, `name`, `user`, and where they apply
+`year`, `series`, `series_id`, `season`, `episode`, `imdb` and `tmdb` (the server's ids for that item itself; an
+episode's are not its series').
 
 | Event | Other fields |
 |---|---|
@@ -19,6 +20,14 @@ Every event has `title` and, for anything from your library, `id`, `kind`, `name
 | `progress` (at most one a second of playback) | `position`, `duration`, `paused` |
 | `pause`, `resume` | as `progress` |
 | `end` | `position`, `reason`: `finished`, `stopped` or `failed` |
+| `track` | `audio`, `subtitle`: the selected ids, `nil` when off |
+| `speed` | `speed` |
+| `volume` | `volume` (0 when muted) |
+| `chapter` (the server's chapters) | `chapter` (from 1), `chapter_name` |
+| `launch` | none |
+| `quit` | none; playback's `end` comes first |
+
+Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing they say by then.
 
 | Call | Does |
 |---|---|
@@ -26,6 +35,10 @@ Every event has `title` and, for anything from your library, `id`, `kind`, `name
 | `lazyfin.player.pause(true or false)` | Pauses or resumes |
 | `lazyfin.player.seek(seconds)`, `seek_by(seconds)` | Jumps |
 | `lazyfin.player.stop()` | Stops playback |
+| `lazyfin.player.speed(x)`, `volume(percent)`, `toggle_mute()` | Sets speed or volume; mutes or unmutes |
+| `lazyfin.player.audio(id)`, `subtitle(id)` | Selects a track by its `id` in `state().tracks`; `nil` turns it off |
+| `lazyfin.player.chapter_by(n)` | Steps `n` chapters, back if negative |
+| `lazyfin.json.encode(value)`, `decode(text)` | To and from JSON; `nil` and a message on failure. A table counting from 1 is an array, any other (an empty one too) an object; JSON `null` decodes to `nil` |
 | `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`; `nil` if nothing |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
@@ -54,15 +67,15 @@ JSON over the process's input and output.
 **Events and control**
 - [x] start, progress, pause, resume, end
 - [x] pause, seek, stop, notify
-- [ ] `end` when Lazyfin is quit during playback
-- [ ] IMDb/TMDB ids
+- [x] `end` when Lazyfin is quit during playback
+- [x] IMDb/TMDB ids
 - [ ] Timers (sleep timer, reminders, periodic sync)
-- [ ] Events for Lazyfin starting and quitting
+- [x] Events for Lazyfin starting and quitting
 - [ ] Browsing events: an item selected or opened
 - [ ] Playback exposed in full:
-  - [ ] events for track, speed, volume and chapter changes
+  - [x] events for track, speed, volume and chapter changes
   - [ ] read at any time: position, tracks, chapters, speed, volume, queue
-  - [ ] control speed, volume, mute, audio and subtitle tracks, chapters (the player has these; pass them through)
+  - [x] control speed, volume, mute, audio and subtitle tracks, chapters
   - [ ] next, previous, queue and playing a chosen item (these live in the interface)
 
 **Next: what the rest depends on**
@@ -84,7 +97,8 @@ JSON over the process's input and output.
   - [ ] without graphics, text only
   - [ ] redrawn on resize without asking the plugin
 - [ ] Library: search, browse, next up, play, mark watched
-- [ ] JSON and secret settings
+- [x] JSON
+- [ ] Secret settings
 - [ ] Web requests, made by Lazyfin and never by the plugin:
   - [ ] the file declares its sites; approved once, and again if the list grows
   - [ ] HTTPS only; redirects stay on approved sites

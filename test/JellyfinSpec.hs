@@ -69,6 +69,7 @@ spec = describe "Jellyfin" $ do
       other -> fail ("unexpected items: " <> show other)
     (itemKind episode, itemSeason episode, itemEpisode episode) `shouldBe` (Episode, Just 1, Just 2)
     (itemRuntime episode, itemPosition episode) `shouldBe` (Just 2700, 600)
+    (itemImdb episode, itemTmdb episode, itemImdb box) `shouldBe` (Just "tt0000001", Just "42", Nothing)
     (itemName box, itemKind box, itemPosition box) `shouldBe` ("", BoxSet, 0)
 
   it "keeps the libraries with playable things" $ do

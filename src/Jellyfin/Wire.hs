@@ -61,6 +61,9 @@ instance FromJSON WItem where
     start <- o .:? "StartDate" :: Parser (Maybe UTCTime)
     end <- o .:? "EndDate"
     timer <- o .:? "TimerId"
+    providers <- o .:? "ProviderIds" .!= mempty
+    imdb <- providers .:? "Imdb"
+    tmdb <- providers .:? "Tmdb"
     pure . WItem $
       Item
         { itemId = ident
@@ -86,6 +89,8 @@ instance FromJSON WItem where
         , itemStart = start
         , itemEnd = end
         , itemTimerId = timer
+        , itemImdb = imdb
+        , itemTmdb = tmdb
         }
 
 toKind :: Text -> ItemKind
