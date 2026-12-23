@@ -157,21 +157,25 @@ those are not carried over.
 
 Real speakers, screen and Jellyfin server. In the project directory, run `LAZYFIN_ENGINE=native cabal run lazyfin`
 in Ghostty or kitty and sign in (`--demo` does not play on the native engine yet). For each step note pass or fail;
-for a failure, what you saw, and the file's codecs. None of this has been tried on real hardware or a real server.
+for a failure, what you saw, and the file's codecs. No banner should appear while a device works.
+None of this has been tried on real hardware or a real server.
 
 | # | Do | Expected |
 |---|---|---|
 | 1 | Play a film (`p`) | Picture and sound within a few seconds; no stray text on screen |
 | 2 | `space`, `[`, `]`, `{`, `}`, `-`, `+`, `m` | Each acts at once; sound and position follow |
-| 3 | Watch someone talking: at the start, after a pause, after a seek, at 1.5x (`>`) | Lips and voice agree each time |
+| 3 | Watch someone talking: at the start, after a pause, after a seek, at 1.5x (`>`) | Lips and voice agree each time; if not, note whether sound is early or late |
 | 4 | As 3, after 20 minutes | Still agree |
 | 5 | Only if sound is late (Bluetooth, HDMI): `S` > Audio delay, negative value, play again | Sync improves; a positive value makes it worse |
 | 6 | Play music | Sound, no picture or window; next track follows |
-| 7 | Play a film with several audio and subtitle tracks: `a`, `c`, subtitles off | The choice takes effect at the same position |
-| 8 | Stop halfway (`s`), check the Jellyfin web client, then `p` again | Server shows the position; playback resumes there |
-| 9 | `S` > Max bitrate, set low, play a film; pause, seek | Server dashboard shows a transcode; it plays, pauses and seeks |
+| 7 | Play a film with several audio and subtitle tracks: `a`, `c`, subtitles off; try text, ASS or PGS, and external subtitles if available | The choice takes effect at the same position; subtitles appear in time with speech |
+| 8 | Stop halfway (`s`; under 5% Jellyfin keeps no resume point), check the Jellyfin web client, then `p` again | Server shows the position; playback resumes there |
+| 9 | `S` > Max bitrate, set low, play a film; pause, seek | Server dashboard shows a transcode; it plays, pauses and seeks (N42 is not accepted yet, so a failure is possible) |
 | 10 | Quit, then `LAZYFIN_ENGINE=native cabal run lazyfin -- --window`; play a film | A window of ours with picture, subtitles and right aspect |
-| 11 | In the window: `space`, left, right, `f`, maximize then `f`, resize, `q`; play again and close it | Pause and seek work (up and down do nothing yet); picture follows the size; closing stops and saves the position |
+| 11 | In the window: `space`, left, right, `f`, maximize then `f`, resize, `q`; play again and close it | Pause and seek work (up and down do nothing yet); picture follows the size; closing stops and saves the position. Other keys work only in the terminal |
 | 12 | With `--window`, play music | No window |
 | 13 | Unplug or switch off the output device during a film, wait 10 s, plug it back (**N27, not built yet: run once it is**) | Picture goes on; banner appears; sound returns in sync and the banner goes |
 | 14 | Start a film with no output device, then connect one (**N27, as above**) | Banner; then sound without restarting playback |
+| 15 | Play a 4K or 10-bit HEVC film for a few minutes | Smooth, sound stays in step (N55 is not built, so this may fail) |
+| 16 | With surround speakers, play a 5.1 film | Voices from the centre, rear effects from the rears |
+| 17 | During a film in the terminal, press `q` (back to the library), then `q` again | The app quits, the terminal is normal, the server shows the position |
