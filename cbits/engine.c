@@ -596,6 +596,7 @@ void lf_close(lf_engine *e) {
   lf_drop_pictures(e);
   av_frame_free(&e->current);
   sws_freeContext(e->sws);
+  avfilter_graph_free(&e->tone_map);
   av_free(e->scaled);
   lf_queue_free(e->vq);
   lf_queue_free(e->aq);

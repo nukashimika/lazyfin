@@ -6,6 +6,7 @@
 #include "lf_internal.h"
 #include "lf_net.h"
 
+#include <libavfilter/avfilter.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
 #include <pthread.h>
@@ -87,6 +88,8 @@ struct lf_engine {
 
   /* The lf_video_next thread only. */
   struct SwsContext *sws;
+  AVFilterGraph *tone_map; /* HDR only; NULL after a build that failed */
+  int tone_key[6];         /* what it was built for */
   uint8_t *scaled;
   size_t scaled_size;
 };

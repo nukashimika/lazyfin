@@ -105,9 +105,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [ ] **N42** As a user, I want direct stream and transcoding · **Todo** · jellyfin · 5 pts
   - HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; method shown; changing audio or subtitle restarts at the same position
   - **Takes time**: the engine already plays HLS test streams; needs resume, seek, live and track restarts checked
-- [ ] **N43** As a user, I want the server told what this player can really do · **Todo** · jellyfin · 3 pts
+- [ ] **N43** As a user, I want the server told what this player can really do · **Review** · jellyfin · 3 pts
   - `DeviceProfile` matches the linked build and current abilities (see audit); fixtures show transcode requested for what is not supported; nothing advertised that fails to play or render
-  - **Takes time**: profile renamed; codecs and subtitle kinds match the build, but it claims HDR, which the native engine shows washed out. Needs tone mapping (N55) or a server transcode
+  - Left: Dolby Vision (profile 5) is claimed but untested; HDR10 is now tone-mapped
 - [x] **N44** As a user, I want reporting and resume to stay right · jellyfin · 2 pts
   - Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point
 - [ ] **N45** As a user, I want a dropped network not to lose my place · **Todo** · jellyfin · 5 pts
@@ -136,9 +136,10 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [ ] **N54** As a user, I want hardware decoding where it works · **Review** · graphics · 5 pts
   - Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak
   - Left: sync and leak comparison with hardware decoding on
-- [ ] **N55** As a user, I want heavy files to play · **Todo** · graphics · 8 pts
+- [ ] **N55** As a user, I want heavy files to play · **Doing** · graphics · 8 pts
   - 1080p H.264 and HEVC at source rate in software on this machine; 4K and 10-bit/HDR measured and recorded, HDR tone-mapped to SDR; frames dropped before audio suffers; CPU and memory compared with mpv
-  - **No clear idea yet**: software decode and HDR tone mapping are known work, but whether 4K keeps up on this machine is unmeasured
+  - 2026-12-23: HDR10 tone-mapped by FFmpeg `zscale`/`tonemap`; 4K 24 fps HEVC test clip played at 23 fps, 0/17 blank, lazyfin 830 MB flat, about 4.5 cores (virtual display, silent output)
+  - Left: a real film, sync under load, 1080p figures, frame dropping before audio suffers
 
 ## Sprint 6: regression and removal
 

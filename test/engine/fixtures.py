@@ -119,6 +119,13 @@ def build(out):
            "-hls_playlist_type", "vod", p("hls/index.m3u8"))
     ffmpeg(*VIDEO, "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
            "-x265-params", "log-level=error", p("hevc10.mkv"))
+    # HDR10 grey patches of 30, 100, 200 and 1000 nits.
+    ffmpeg("-f", "lavfi", "-i", "nullsrc=s=320x180:r=30:d=3,format=yuv420p10le,"
+           "geq=lum='if(lt(X,80),396,if(lt(X,160),509,if(lt(X,240),573,723)))':cb=512:cr=512",
+           "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+           "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:"
+           "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400",
+           p("hdr.mkv"))
     ffmpeg("-i", p("sync.mkv"), "-c", "copy", p("sync.mp4"))
     ffmpeg(*VIDEO, "-vf", "setsar=2", *X264, p("anamorphic.mkv"))
     ffmpeg("-display_rotation", "90", "-i", p("sync.mp4"), "-c", "copy", p("rotated.mp4"))

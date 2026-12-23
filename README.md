@@ -95,7 +95,7 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 - A subtitle file that fails to load shifts the numbering of the later ones.
 - Video was verified in Ghostty 1.4 only, on a virtual X display with software rendering. Not yet tried
   in kitty, on Wayland, over SSH or on a real GPU. tmux is not supported.
-- The native engine does not tone-map HDR, so HDR video looks washed out on it.
+- The native engine tone-maps HDR10 on the CPU (about 4.5 cores for a 4K clip). HLG and Dolby Vision are untested.
 - Frames are at most 1280 pixels wide (480 over SSH); larger windows scale them up.
 - `kill -9` or a crash sends Jellyfin no final "stopped" report.
 - The chapter list shows only chapters the server reports; the chapter keys also follow the file's own.

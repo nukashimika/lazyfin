@@ -1,10 +1,13 @@
 /* Video decode (in hardware where it works), pacing and scaling. */
 #include "video_priv.h"
 
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mem.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -320,8 +323,72 @@ static void rotate(const uint8_t *from, int stride, int w, int h, int turns, uin
     }
 }
 
+/* PQ or HLG, which look washed out when shown as they are. */
+static int is_hdr(const AVFrame *f) {
+  return f->color_trc == AVCOL_TRC_SMPTE2084 || f->color_trc == AVCOL_TRC_ARIB_STD_B67;
+}
+
+/* Scale first: mapping 4K costs five times as much. The 203 nit reference white
+ * comes closest to what mpv shows. */
+static AVFilterGraph *tone_graph(const AVFrame *f, int width, int height) {
+  char spec[512];
+  snprintf(spec, sizeof spec,
+           "buffer@in=video_size=%dx%d:pix_fmt=%d:time_base=1/1:colorspace=%d:range=%d,"
+           "zscale=w=%d:h=%d,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
+           "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=pc,format=rgb24,buffersink@out",
+           f->width, f->height, f->format, f->colorspace, f->color_range, width, height);
+  AVFilterGraph *graph = avfilter_graph_alloc();
+  AVFilterInOut *in = NULL, *out = NULL;
+  if (graph && (avfilter_graph_parse2(graph, spec, &in, &out) < 0 || avfilter_graph_config(graph, NULL) < 0))
+    avfilter_graph_free(&graph);
+  avfilter_inout_free(&in);
+  avfilter_inout_free(&out);
+  return graph;
+}
+
+/* The frame as RGB24 of at least width x height (zscale wants even sizes).
+ * NULL: it cannot be mapped, for instance by an FFmpeg built without zscale. */
+static AVFrame *tone_mapped(lf_engine *e, const AVFrame *f, int width, int height) {
+  AVFrame *in = av_frame_clone(f), *out = av_frame_alloc();
+  if (!in || !out)
+    goto failed;
+  if (in->colorspace == AVCOL_SPC_UNSPECIFIED)
+    in->colorspace = AVCOL_SPC_BT2020_NCL;
+  if (in->color_primaries == AVCOL_PRI_UNSPECIFIED)
+    in->color_primaries = AVCOL_PRI_BT2020;
+  if (in->color_range == AVCOL_RANGE_UNSPECIFIED)
+    in->color_range = AVCOL_RANGE_MPEG;
+  width = (width + 1) & ~1, height = (height + 1) & ~1;
+  int key[6] = {in->format, in->width, in->height, width, height, in->color_trc};
+  if (memcmp(key, e->tone_key, sizeof key)) {
+    avfilter_graph_free(&e->tone_map);
+    e->tone_map = tone_graph(in, width, height);
+    memcpy(e->tone_key, key, sizeof key);
+  }
+  if (!e->tone_map ||
+      av_buffersrc_add_frame(avfilter_graph_get_filter(e->tone_map, "buffer@in"), in) < 0 ||
+      av_buffersink_get_frame(avfilter_graph_get_filter(e->tone_map, "buffersink@out"), out) < 0)
+    goto failed;
+  av_frame_free(&in);
+  return out;
+failed:
+  av_frame_free(&in);
+  av_frame_free(&out);
+  return NULL;
+}
+
 static int render(lf_engine *e, const AVFrame *f, int turns, int width, int height, uint8_t *rgb) {
   int w = turns % 2 ? height : width, h = turns % 2 ? width : height;
+  AVFrame *mapped = is_hdr(f) ? tone_mapped(e, f, w, h) : NULL;
+  if (mapped) {
+    if (turns)
+      rotate(mapped->data[0], mapped->linesize[0], w, h, turns, rgb);
+    else
+      for (int y = 0; y < height; y++)
+        memcpy(rgb + (size_t)y * width * 3, mapped->data[0] + (ptrdiff_t)y * mapped->linesize[0], (size_t)width * 3);
+    av_frame_free(&mapped);
+    return 1;
+  }
   /* swscale may write past the end of a row: give it room of its own. */
   int stride = (w * 3 + 127) & ~63;
   size_t size = (size_t)stride * (size_t)(h + 1);

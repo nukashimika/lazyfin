@@ -23,7 +23,7 @@ import Data.Text qualified as T
 import Jellyfin.Wire (secondsToTicks)
 
 -- | Both players decode through FFmpeg, so only the bitrate cap forces a transcode.
--- ponytail: claims HDR too, which the native engine does not tone-map yet (N43).
+-- ponytail: claims HDR too; the native engine maps HDR10, Dolby Vision is untested (N43).
 deviceProfile :: Maybe Int -> Value
 deviceProfile cap =
   object
