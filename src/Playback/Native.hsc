@@ -6,6 +6,7 @@ sound. 'playerCommand' only queues, so nothing here can block the UI.
 -}
 module Playback.Native
   ( NativeConfig (..),
+    prepareGpu,
     Sink (..),
     defaultNativeConfig,
     startNative,
@@ -236,6 +237,7 @@ control engine req emit queue = loop False Nothing (Nothing, [])
 
 data Handle
 
+foreign import ccall safe "lf_gpu_prepare" prepareGpu :: IO ()
 foreign import ccall safe "lf_open" lfOpen :: Ptr () -> Ptr CInt -> IO (Ptr Handle)
 foreign import ccall safe "lf_close" lfClose :: Ptr Handle -> IO ()
 foreign import ccall safe "lf_stop" lfStop :: Ptr Handle -> IO ()

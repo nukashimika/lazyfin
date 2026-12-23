@@ -94,7 +94,7 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 - A subtitle file that fails to load shifts the numbering of the later ones.
 - Video was verified in Ghostty 1.4 only, on a virtual X display with software rendering. Not yet tried
   in kitty, on Wayland, over SSH or on a real GPU. tmux is not supported.
-- The native engine tone-maps HDR10 on the CPU (about 4.5 cores for a 4K clip). HLG and Dolby Vision are untested.
+- The native engine scales and tone-maps on the GPU, or on the CPU without one. It opens the card at the main menu and keeps compiled shaders in `~/.cache/lazyfin/shaders`. HDR10 and Dolby Vision (profile 5 and 8.1 test clips) are checked; HLG is not.
 - Frames are at most 1280 pixels wide (480 over SSH); larger windows scale them up.
 - `kill -9` or a crash sends Jellyfin no final "stopped" report.
 - The chapter list shows only chapters the server reports; the chapter keys also follow the file's own.

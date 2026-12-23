@@ -1,8 +1,8 @@
 module Main (main) where
 
-import Control.Concurrent (forkFinally, myThreadId, newEmptyMVar, putMVar, readMVar)
+import Control.Concurrent (forkFinally, forkIO, myThreadId, newEmptyMVar, putMVar, readMVar)
 import Control.Exception (finally, throwTo)
-import Control.Monad (forM_, unless, void)
+import Control.Monad (forM_, unless, void, when)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Maybe (isJust, isNothing)
 import System.Environment (getArgs, lookupEnv)
@@ -49,6 +49,8 @@ main = do
       player request
         | window || playAudioOnly request || isJust inside = engine request
         | otherwise = refuse request
+  -- While the menus are up, so the first film does not wait for the card.
+  when (native && hardware && isJust inside) . void $ forkIO prepareGpu
   backend <- if demo then mockBackend else newBackend
   main' <- myThreadId
   -- A closing terminal can send both; only the first may interrupt, or cleanup would be cut short.

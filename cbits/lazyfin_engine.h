@@ -144,6 +144,11 @@ void lf_pcm_lost(lf_engine *engine);
  * there is no decoder. */
 void lf_pcm_found(lf_engine *engine);
 
+/* Open the graphics card ahead of the first play, which would otherwise wait
+ * for it. Blocks for about half a second; call from any thread. Without a usable
+ * card it does nothing. */
+void lf_gpu_prepare(void);
+
 /* Copies the config and starts playing in the background; open failures show
  * up in the status. NULL on failure, with the LF_ERR_ code in *error. */
 lf_engine *lf_open(const lf_config *config, int *error);

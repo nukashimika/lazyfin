@@ -6,7 +6,10 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mem.h>
+#include <libavutil/opt.h>
 #include <math.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -56,12 +59,77 @@ static enum AVPixelFormat surface_of(const AVCodec *codec, enum AVHWDeviceType t
   return AV_PIX_FMT_NONE;
 }
 
-static void attach_device(decoder *d, const AVCodec *codec) {
-  static const enum AVHWDeviceType types[] = {AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_CUDA};
-  for (int i = 0; i < 2 && !d->probed; i++) {
-    if (surface_of(codec, types[i]) == AV_PIX_FMT_NONE)
+/* Opening the card costs about half a second, so each device is opened once and
+ * kept for the life of the process.
+ * ponytail: never reopened; if a suspend or driver reset kills one, pictures
+ * fall back to the CPU until Lazyfin restarts. */
+static const enum AVHWDeviceType device_types[] = {AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_CUDA};
+static pthread_mutex_t devices_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static AVBufferRef *shared_device(int i) {
+  static AVBufferRef *devices[2];
+  static int tried[2];
+  pthread_mutex_lock(&devices_lock);
+  if (!tried[i]) {
+    tried[i] = 1;
+    if (av_hwdevice_ctx_create(&devices[i], device_types[i], NULL, NULL, 0) < 0)
+      devices[i] = NULL;
+  }
+  AVBufferRef *ref = devices[i] ? av_buffer_ref(devices[i]) : NULL;
+  pthread_mutex_unlock(&devices_lock);
+  return ref;
+}
+
+/* The Vulkan device of the card that holds the frames. */
+static AVBufferRef *shared_vulkan(AVBufferRef *card) {
+  static AVBufferRef *vulkan;
+  static const uint8_t *of;
+  pthread_mutex_lock(&devices_lock);
+  if (vulkan && of != card->data)
+    av_buffer_unref(&vulkan);
+  if (!vulkan && av_hwdevice_ctx_create_derived(&vulkan, AV_HWDEVICE_TYPE_VULKAN, card, 0) >= 0)
+    of = card->data;
+  AVBufferRef *ref = vulkan ? av_buffer_ref(vulkan) : NULL;
+  pthread_mutex_unlock(&devices_lock);
+  return ref;
+}
+
+void lf_gpu_prepare(void) {
+  for (int i = 0; i < 2; i++) {
+    AVBufferRef *card = shared_device(i);
+    if (!card)
       continue;
-    if (av_hwdevice_ctx_create(&d->device, types[i], NULL, NULL, 0) >= 0)
+    AVBufferRef *vulkan = shared_vulkan(card);
+    av_buffer_unref(&vulkan);
+    av_buffer_unref(&card);
+    return;
+  }
+}
+
+/* libplacebo compiles its shaders for every new filter, about a quarter of a
+ * second; kept on disk they load in a few tens of milliseconds. */
+static void cache_shaders(AVFilterContext *filter) {
+  const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+  char path[1024];
+  int n = cache && *cache == '/' ? snprintf(path, sizeof path, "%s", cache)
+          : home                 ? snprintf(path, sizeof path, "%s/.cache", home)
+                                 : -1;
+  if (n < 0 || (size_t)n + sizeof "/lazyfin/shaders/" > sizeof path)
+    return;
+  const char *parts[] = {"", "/lazyfin", "/shaders"};
+  for (int i = 0; i < 3; i++) {
+    n += snprintf(path + n, sizeof path - (size_t)n, "%s", parts[i]);
+    mkdir(path, 0700); /* usually there already */
+  }
+  snprintf(path + n, sizeof path - (size_t)n, "/");
+  av_opt_set(filter, "shader_cache", path, AV_OPT_SEARCH_CHILDREN);
+}
+
+static void attach_device(decoder *d, const AVCodec *codec) {
+  for (int i = 0; i < 2 && !d->probed; i++) {
+    if (surface_of(codec, device_types[i]) == AV_PIX_FMT_NONE)
+      continue;
+    if ((d->device = shared_device(i)))
       break;
   }
   d->probed = 1; /* every seek reopens the decoder; do not try again */
@@ -357,11 +425,14 @@ static int build_graph(lf_engine *e, const AVFrame *f, const char *chain) {
   if (ok && f->hw_frames_ctx) {
     AVBufferRef *card = ((AVHWFramesContext *)f->hw_frames_ctx->data)->device_ref;
     if (!e->vulkan)
-      ok = av_hwdevice_ctx_create_derived(&e->vulkan, AV_HWDEVICE_TYPE_VULKAN, card, 0) >= 0;
+      ok = (e->vulkan = shared_vulkan(card)) != NULL;
     for (unsigned i = 0; i < graph->nb_filters && ok; i++)
       if (graph->filters[i]->filter->flags & AVFILTER_FLAG_HWDEVICE)
         ok = (graph->filters[i]->hw_device_ctx = av_buffer_ref(e->vulkan)) != NULL;
   }
+  for (unsigned i = 0; ok && i < graph->nb_filters; i++)
+    if (!strcmp(graph->filters[i]->filter->name, "libplacebo"))
+      cache_shaders(graph->filters[i]);
   if (ok)
     ok = avfilter_graph_segment_apply(segment, 0, &in, &out) >= 0 && in && out &&
          avfilter_link(source, 0, in->filter_ctx, in->pad_idx) >= 0 &&
