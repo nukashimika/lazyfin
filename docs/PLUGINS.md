@@ -50,18 +50,47 @@ JSON over the process's input and output.
 - [x] start, progress, pause, resume, end
 - [x] pause, seek, stop, notify
 - [ ] `end` when Lazyfin is quit during playback
-- [ ] What is playing: id, type, series, season, episode, IMDb/TMDB ids
-- [ ] Speed, volume, tracks, chapters, next, previous, queue
+- [ ] IMDb/TMDB ids
+- [ ] Timers (sleep timer, reminders, periodic sync)
+- [ ] Events for Lazyfin starting and quitting
+- [ ] Browsing events: an item selected or opened
+- [ ] Playback exposed in full:
+  - [ ] events for track, speed, volume and chapter changes
+  - [ ] read at any time: position, tracks, chapters, speed, volume, queue
+  - [ ] control speed, volume, mute, audio and subtitle tracks, chapters (the player has these; pass them through)
+  - [ ] next, previous, queue and playing a chosen item (these live in the interface)
+
+**Next: what the rest depends on**
+- [ ] A plugin can ask and get an answer (a result, or `nil` and an error)
+- [ ] The 2-second limit does not count time waiting on Lazyfin
+- [ ] Events carry user, media and series/episode ids
 
 **For complex plugins** (design these against a watch history and a subtitle search, on paper first)
-- [ ] Waiting calls that do not block other plugins (coroutines)
+- [ ] Change data before it is used (`filter`), starting with subtitle lines
+- [ ] The current time
 - [ ] Storage per plugin
 - [ ] List screens with search, posters and progress; prompts
 - [ ] Keys, commands and menu entries, shown in `?`
+- [ ] Overlays of text and images over menus and video, drawn by Lazyfin:
+  - [ ] test that they layer cleanly over video (the unknown)
+  - [ ] they take no keyboard input
+  - [ ] without graphics, text only
+  - [ ] redrawn on resize without asking the plugin
 - [ ] Library: search, browse, next up, play, mark watched
-- [ ] Web requests, JSON, declared permissions, secret settings
+- [ ] JSON and secret settings
+- [ ] Web requests, made by Lazyfin and never by the plugin:
+  - [ ] the file declares its sites; approved once, and again if the list grows
+  - [ ] HTTPS only; redirects stay on approved sites
+  - [ ] home network addresses blocked unless allowed
+  - [ ] the Jellyfin token is never attached
+  - [ ] limits on time and response size
+  - [ ] the approval says the site receives whatever the plugin sends
+- [ ] Themes: a plugin can supply colours and symbols
 - [ ] Add a subtitle file to what is playing (needs engine work)
 - [ ] The Jellyfin token and password are never handed to a plugin, including through URLs
+
+**Later, not planned soon**
+- [ ] Raw audio and video frames (visualisers, speech to text)
 
 **Before calling it stable**
 - [ ] Two or three real plugins have used it
