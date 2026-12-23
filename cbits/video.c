@@ -74,6 +74,7 @@ static void attach_device(decoder *d, const AVCodec *codec) {
   d->codec->get_format = choose;
   /* Each frame thread holds surfaces, and the hardware has only so many. */
   d->codec->thread_count = 4;
+  d->codec->extra_hw_frames = LF_PICTURES + 4; /* the ring and the ones on screen */
 }
 
 static int stream_open(decoder *d, const lf_item *item, int hardware) {
@@ -160,7 +161,9 @@ static void decode(lf_engine *e, decoder *d, const AVPacket *pkt) {
     if (err < 0)
       break;
     int hardware = d->frame->hw_frames_ctx != NULL;
-    if (hardware && !download(d->frame)) {
+    /* NVIDIA frames stay on the card for libplacebo. */
+    int stays = d->frame->format == AV_PIX_FMT_CUDA && !atomic_load(&e->no_gpu_filter);
+    if (hardware && !stays && !download(d->frame)) {
       av_frame_unref(d->frame);
       give_up_hardware(e, d);
       return;
@@ -328,47 +331,111 @@ static int is_hdr(const AVFrame *f) {
   return f->color_trc == AVCOL_TRC_SMPTE2084 || f->color_trc == AVCOL_TRC_ARIB_STD_B67;
 }
 
-/* Scale first: mapping 4K costs five times as much. The 203 nit reference white
- * comes closest to what mpv shows. */
-static AVFilterGraph *tone_graph(const AVFrame *f, int width, int height) {
-  char spec[512];
-  snprintf(spec, sizeof spec,
-           "buffer@in=video_size=%dx%d:pix_fmt=%d:time_base=1/1:colorspace=%d:range=%d,"
-           "zscale=w=%d:h=%d,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
-           "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=pc,format=rgb24,buffersink@out",
-           f->width, f->height, f->format, f->colorspace, f->color_range, width, height);
+/* A graph from frames like f, through `chain`, to RGB24. NULL: it cannot be built. */
+static int build_graph(lf_engine *e, const AVFrame *f, const char *chain) {
   AVFilterGraph *graph = avfilter_graph_alloc();
+  AVBufferSrcParameters *par = av_buffersrc_parameters_alloc();
   AVFilterInOut *in = NULL, *out = NULL;
-  if (graph && (avfilter_graph_parse2(graph, spec, &in, &out) < 0 || avfilter_graph_config(graph, NULL) < 0))
-    avfilter_graph_free(&graph);
+  AVFilterContext *source = NULL, *sink = NULL;
+  AVFilterGraphSegment *segment = NULL;
+  int ok = graph && par && (source = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("buffer"), "in"));
+  if (ok) {
+    par->format = f->format, par->width = f->width, par->height = f->height;
+    par->time_base = (AVRational){1, 25};
+    par->sample_aspect_ratio = f->sample_aspect_ratio;
+    par->color_space = f->colorspace, par->color_range = f->color_range;
+    par->hw_frames_ctx = f->hw_frames_ctx;
+    ok = av_buffersrc_parameters_set(source, par) >= 0 && avfilter_init_str(source, NULL) >= 0 &&
+         avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", NULL, NULL, graph) >= 0 &&
+         avfilter_graph_segment_parse(graph, chain, 0, &segment) >= 0 &&
+         avfilter_graph_segment_create_filters(segment, 0) >= 0;
+  }
+  /* Frames on the card: hwupload and libplacebo need the same Vulkan device,
+   * derived from the frames', before they start. */
+  if (ok && f->hw_frames_ctx) {
+    AVBufferRef *card = ((AVHWFramesContext *)f->hw_frames_ctx->data)->device_ref;
+    if (!e->vulkan)
+      ok = av_hwdevice_ctx_create_derived(&e->vulkan, AV_HWDEVICE_TYPE_VULKAN, card, 0) >= 0;
+    for (unsigned i = 0; i < graph->nb_filters && ok; i++)
+      if (graph->filters[i]->filter->flags & AVFILTER_FLAG_HWDEVICE)
+        ok = (graph->filters[i]->hw_device_ctx = av_buffer_ref(e->vulkan)) != NULL;
+  }
+  if (ok)
+    ok = avfilter_graph_segment_apply(segment, 0, &in, &out) >= 0 && in && out &&
+         avfilter_link(source, 0, in->filter_ctx, in->pad_idx) >= 0 &&
+         avfilter_link(out->filter_ctx, out->pad_idx, sink, 0) >= 0;
+  avfilter_graph_segment_free(&segment);
+  if (ok) {
+    ok = avfilter_graph_config(graph, NULL) >= 0;
+  }
   avfilter_inout_free(&in);
   avfilter_inout_free(&out);
-  return graph;
+  av_free(par);
+  if (!ok)
+    avfilter_graph_free(&graph);
+  e->graph = graph, e->graph_in = source, e->graph_out = sink;
+  return ok;
 }
 
-/* The frame as RGB24 of at least width x height (zscale wants even sizes).
- * NULL: it cannot be mapped, for instance by an FFmpeg built without zscale. */
-static AVFrame *tone_mapped(lf_engine *e, const AVFrame *f, int width, int height) {
+/* f as RGB24 of at least width x height, by libplacebo on the GPU or by zscale
+ * (HDR only, even sizes only). NULL: that way does not work here. */
+static AVFrame *filtered(lf_engine *e, const AVFrame *f, int width, int height, int gpu) {
   AVFrame *in = av_frame_clone(f), *out = av_frame_alloc();
   if (!in || !out)
     goto failed;
-  if (in->colorspace == AVCOL_SPC_UNSPECIFIED)
-    in->colorspace = AVCOL_SPC_BT2020_NCL;
-  if (in->color_primaries == AVCOL_PRI_UNSPECIFIED)
-    in->color_primaries = AVCOL_PRI_BT2020;
+  if (is_hdr(in)) {
+    if (in->colorspace == AVCOL_SPC_UNSPECIFIED)
+      in->colorspace = AVCOL_SPC_BT2020_NCL;
+    if (in->color_primaries == AVCOL_PRI_UNSPECIFIED)
+      in->color_primaries = AVCOL_PRI_BT2020;
+  }
   if (in->color_range == AVCOL_RANGE_UNSPECIFIED)
     in->color_range = AVCOL_RANGE_MPEG;
-  width = (width + 1) & ~1, height = (height + 1) & ~1;
-  int key[6] = {in->format, in->width, in->height, width, height, in->color_trc};
-  if (memcmp(key, e->tone_key, sizeof key)) {
-    avfilter_graph_free(&e->tone_map);
-    e->tone_map = tone_graph(in, width, height);
-    memcpy(e->tone_key, key, sizeof key);
+  if (!gpu)
+    width = (width + 1) & ~1, height = (height + 1) & ~1;
+
+  struct lf_graph_key key;
+  memset(&key, 0, sizeof key);
+  key.surfaces = in->hw_frames_ctx ? in->hw_frames_ctx->data : NULL;
+  key.format = in->format, key.source_width = in->width, key.source_height = in->height;
+  key.width = width, key.height = height, key.trc = in->color_trc, key.gpu = gpu;
+  if (memcmp(&key, &e->graph_key, sizeof key)) {
+    char chain[512];
+    if (gpu)
+      /* The same library mpv maps with. Frames on the card go to Vulkan first. */
+      snprintf(chain, sizeof chain,
+               "%slibplacebo=w=%d:h=%d:colorspace=gbr:color_primaries=bt709:color_trc=bt709:range=pc:format=rgba"
+               "%s,format=rgb24",
+               in->hw_frames_ctx ? "hwupload," : "", width, height,
+               in->hw_frames_ctx ? ",hwdownload,format=rgba" : "");
+    else
+      /* Scale first: mapping 4K costs five times as much. A 203 nit reference
+       * white is close to what libplacebo gives. */
+      snprintf(chain, sizeof chain,
+               "zscale=w=%d:h=%d,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
+               "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=pc,format=rgb24",
+               width, height);
+    avfilter_graph_free(&e->graph);
+    build_graph(e, in, chain);
+    e->graph_key = key;
   }
-  if (!e->tone_map ||
-      av_buffersrc_add_frame(avfilter_graph_get_filter(e->tone_map, "buffer@in"), in) < 0 ||
-      av_buffersink_get_frame(avfilter_graph_get_filter(e->tone_map, "buffersink@out"), out) < 0)
+  /* libplacebo keeps a frame until it has seen the next one: send this one
+   * twice and take the output that carries the first timestamp. */
+  int64_t wanted = e->graph_pts;
+  e->graph_pts += 2;
+  if (!e->graph)
     goto failed;
+  for (int64_t pts = wanted; pts < wanted + 2; pts++) {
+    in->pts = pts;
+    in->duration = 1;
+    if (av_buffersrc_add_frame_flags(e->graph_in, in, AV_BUFFERSRC_FLAG_KEEP_REF) < 0)
+      goto failed;
+  }
+  do {
+    av_frame_unref(out);
+    if (av_buffersink_get_frame(e->graph_out, out) < 0)
+      goto failed;
+  } while (out->pts < wanted);
   av_frame_free(&in);
   return out;
 failed:
@@ -379,7 +446,24 @@ failed:
 
 static int render(lf_engine *e, const AVFrame *f, int turns, int width, int height, uint8_t *rgb) {
   int w = turns % 2 ? height : width, h = turns % 2 ? width : height;
-  AVFrame *mapped = is_hdr(f) ? tone_mapped(e, f, w, h) : NULL;
+  /* The GPU takes what is already on it, and HDR. Ordinary pictures in system
+   * memory are cheap enough for swscale. */
+  AVFrame *mapped = NULL, *local = NULL;
+  if ((f->hw_frames_ctx || is_hdr(f)) && !atomic_load(&e->no_gpu_filter)) {
+    mapped = filtered(e, f, w, h, 1);
+    if (!mapped)
+      atomic_store(&e->no_gpu_filter, 1);
+  }
+  if (!mapped && f->hw_frames_ctx) {
+    local = av_frame_alloc();
+    if (!local || av_hwframe_transfer_data(local, f, 0) < 0 || av_frame_copy_props(local, f) < 0) {
+      av_frame_free(&local);
+      return 0;
+    }
+    f = local;
+  }
+  if (!mapped && is_hdr(f))
+    mapped = filtered(e, f, w, h, 0);
   if (mapped) {
     if (turns)
       rotate(mapped->data[0], mapped->linesize[0], w, h, turns, rgb);
@@ -387,6 +471,7 @@ static int render(lf_engine *e, const AVFrame *f, int turns, int width, int heig
       for (int y = 0; y < height; y++)
         memcpy(rgb + (size_t)y * width * 3, mapped->data[0] + (ptrdiff_t)y * mapped->linesize[0], (size_t)width * 3);
     av_frame_free(&mapped);
+    av_frame_free(&local);
     return 1;
   }
   /* swscale may write past the end of a row: give it room of its own. */
@@ -396,13 +481,17 @@ static int render(lf_engine *e, const AVFrame *f, int turns, int width, int heig
     av_free(e->scaled);
     e->scaled = av_malloc(size);
     e->scaled_size = e->scaled ? size : 0;
-    if (!e->scaled)
+    if (!e->scaled) {
+      av_frame_free(&local);
       return 0;
+    }
   }
   e->sws = sws_getCachedContext(e->sws, f->width, f->height, f->format, w, h,
                                 AV_PIX_FMT_RGB24, SWS_BILINEAR, NULL, NULL, NULL);
-  if (!e->sws)
+  if (!e->sws) {
+    av_frame_free(&local);
     return 0;
+  }
   int space = f->colorspace != AVCOL_SPC_UNSPECIFIED ? (int)f->colorspace
               : f->height >= 720                     ? SWS_CS_ITU709
                                                      : SWS_CS_ITU601;
@@ -412,6 +501,7 @@ static int render(lf_engine *e, const AVFrame *f, int turns, int width, int heig
   uint8_t *planes[4] = {e->scaled};
   int strides[4] = {stride};
   sws_scale(e->sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, planes, strides);
+  av_frame_free(&local);
   if (turns)
     rotate(e->scaled, stride, w, h, turns, rgb);
   else

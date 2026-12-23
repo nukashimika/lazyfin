@@ -200,6 +200,25 @@ spec = describe "Playback.Native" $ do
     positions es `shouldSatisfy` any (\p -> p >= 6 && p < 9)
     last (positions es) `shouldSatisfy` (>= 13)
 
+  -- On a machine without a usable GPU both runs take the CPU path and agree.
+  forM_ [("silent.mkv", 6), ("hdr.mkv", 14 :: Int), ("rotated.mp4", 8), ("anamorphic.mkv", 8)] $ \(name, slack) ->
+    it ("draws much the same with and without the GPU: " <> name) $ fixture name $ \file -> do
+      let picture gpu = do
+            drawn <- newIORef BS.empty
+            let output = Sink (pure (320, 180)) (\(Poster _ _ rgb) -> modifyIORef' drawn (\d -> if BS.null d then rgb else d)) (pure ())
+                cfg = defaultNativeConfig {sink = Just output, hardwareDecode = gpu, nullAudio = True}
+            player <- startNativeWith cfg request {playUrl = fromString file, playStart = 1} (\_ -> pure ())
+            _ <- timeout 3000000 (let wait = readIORef drawn >>= \d -> when (BS.null d) (threadDelay 50000 >> wait) in wait)
+            playerCommand player Quit
+            _ <- timeout 2000000 (playerWait player)
+            readIORef drawn
+      cpu <- picture False
+      gpu <- picture True
+      BS.length gpu `shouldBe` BS.length cpu
+      BS.length cpu `shouldSatisfy` (> 0)
+      let off = sum [abs (fromIntegral a - fromIntegral b) | (a, b) <- BS.zip cpu gpu] `div` BS.length cpu
+      off `shouldSatisfy` (< slack)
+
   it "goes on drawing in a box too small for a picture" $ fixture "sync.mkv" $ \file -> do
     (pictures, es) <- realIn (1, 1) file 18 []
     pictures `shouldSatisfy` (> 0)

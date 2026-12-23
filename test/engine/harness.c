@@ -252,15 +252,16 @@ static void aspect(void) {
   shape("rotated.mp4", 360, 640);
 }
 
-/* HDR is tone mapped. Shown unmapped the patches would be about 97, 129, 148, 192;
- * mapped, shadows go down and highlights up (mpv gives 97, 130, 149, 193 on its curve). */
+/* HDR is tone mapped. Shown unmapped the patches would be about 95, 127, 146, 190;
+ * mapped, shadows go down and highlights up (libplacebo: 63, 114, 156, 253; the
+ * zscale fallback: 73, 124, 158, 233). */
 static void hdr(void) {
   lf_engine *e = open_file("hdr.mkv");
   pulled p = pull(e, 1);
   CHECK(p.frames > 0 && p.width == 320 && p.height == 180, "%d pictures, %dx%d", p.frames, p.width, p.height);
   int dark = rgb[(90 * 320 + 40) * 3], bright = rgb[(90 * 320 + 280) * 3];
   CHECK(dark > 60 && dark < 85, "30 nits shows as %d", dark);
-  CHECK(bright > 220 && bright < 248, "1000 nits shows as %d", bright);
+  CHECK(bright > 220, "1000 nits shows as %d", bright);
   close_quickly(e);
 }
 

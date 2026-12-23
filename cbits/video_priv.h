@@ -88,8 +88,15 @@ struct lf_engine {
 
   /* The lf_video_next thread only. */
   struct SwsContext *sws;
-  AVFilterGraph *tone_map; /* HDR only; NULL after a build that failed */
-  int tone_key[6];         /* what it was built for */
+  AVFilterGraph *graph; /* libplacebo or zscale; NULL after a build that failed */
+  AVFilterContext *graph_in, *graph_out;
+  struct lf_graph_key {
+    const void *surfaces; /* hw_frames_ctx data; a new decoder brings new ones */
+    int format, source_width, source_height, width, height, trc, gpu;
+  } graph_key;
+  int64_t graph_pts;
+  AVBufferRef *vulkan; /* derived from the decoder's device */
+  atomic_int no_gpu_filter; /* libplacebo failed once: CPU from then on */
   uint8_t *scaled;
   size_t scaled_size;
 };

@@ -1,1 +1,3 @@
 # Leaks in system libraries only, each seen in a report before being added. Never our own frames.
+# Loaded by the Vulkan driver for the GPU picture path (harness case hdr); 1.4 kB, once.
+leak:libdbus-1.so
