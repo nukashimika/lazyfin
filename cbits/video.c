@@ -1,6 +1,7 @@
-/* Video decode, pacing and scaling. */
+/* Video decode (in hardware where it works), pacing and scaling. */
 #include "video_priv.h"
 
+#include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mem.h>
 #include <math.h>
@@ -28,9 +29,51 @@ typedef struct decoder {
   AVFrame *frame;
   unsigned serial;
   double skip_until, next_pts, duration;
+  /* The device is made once; VA-API for AMD and Intel, NVDEC for NVIDIA. */
+  AVBufferRef *device;
+  enum AVPixelFormat surface; /* what the device decodes to */
+  int probed, broken;         /* broken: it failed, software from now on */
 } decoder;
 
-static int stream_open(decoder *d, const lf_item *item) {
+static enum AVPixelFormat choose(AVCodecContext *codec, const enum AVPixelFormat *offered) {
+  const decoder *d = codec->opaque;
+  for (const enum AVPixelFormat *f = offered; *f != AV_PIX_FMT_NONE; f++)
+    if (*f == d->surface)
+      return *f;
+  /* Not for this stream: FFmpeg asks again without it, and we take software. */
+  return avcodec_default_get_format(codec, offered);
+}
+
+/* The format this codec decodes to on a device of this type. */
+static enum AVPixelFormat surface_of(const AVCodec *codec, enum AVHWDeviceType type) {
+  const AVCodecHWConfig *config;
+  for (int i = 0; (config = avcodec_get_hw_config(codec, i)); i++)
+    if (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX && config->device_type == type)
+      return config->pix_fmt;
+  return AV_PIX_FMT_NONE;
+}
+
+static void attach_device(decoder *d, const AVCodec *codec) {
+  static const enum AVHWDeviceType types[] = {AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_CUDA};
+  for (int i = 0; i < 2 && !d->probed; i++) {
+    if (surface_of(codec, types[i]) == AV_PIX_FMT_NONE)
+      continue;
+    if (av_hwdevice_ctx_create(&d->device, types[i], NULL, NULL, 0) >= 0)
+      break;
+  }
+  d->probed = 1; /* every seek reopens the decoder; do not try again */
+  if (!d->device)
+    return;
+  d->surface = surface_of(codec, ((AVHWDeviceContext *)d->device->data)->type);
+  if (d->surface == AV_PIX_FMT_NONE || !(d->codec->hw_device_ctx = av_buffer_ref(d->device)))
+    return;
+  d->codec->opaque = d;
+  d->codec->get_format = choose;
+  /* Each frame thread holds surfaces, and the hardware has only so many. */
+  d->codec->thread_count = 4;
+}
+
+static int stream_open(decoder *d, const lf_item *item, int hardware) {
   avcodec_free_context(&d->codec);
   const AVCodec *codec = avcodec_find_decoder(item->par->codec_id);
   if (!codec || !(d->codec = avcodec_alloc_context3(codec)))
@@ -39,8 +82,14 @@ static int stream_open(decoder *d, const lf_item *item) {
     return 0;
   d->codec->pkt_timebase = item->time_base;
   d->codec->thread_count = 0;
-  if (avcodec_open2(d->codec, codec, NULL) < 0)
-    return 0;
+  if (hardware && !d->broken)
+    attach_device(d, codec);
+  if (avcodec_open2(d->codec, codec, NULL) < 0) {
+    if (!d->codec->hw_device_ctx)
+      return 0;
+    d->broken = 1;
+    return stream_open(d, item, 0);
+  }
   d->time_base = item->time_base;
   d->duration = item->par->framerate.num > 0 ? av_q2d(av_inv_q(item->par->framerate)) : 0.04;
   d->next_pts = d->skip_until;
@@ -48,7 +97,7 @@ static int stream_open(decoder *d, const lf_item *item) {
 }
 
 /* Put a decoded frame into the ring, waiting for room. */
-static void keep(lf_engine *e, decoder *d) {
+static void keep(lf_engine *e, decoder *d, int hardware) {
   int64_t ts = d->frame->best_effort_timestamp;
   double pts = ts == AV_NOPTS_VALUE ? d->next_pts : ts * av_q2d(d->time_base);
   d->next_pts = pts + d->duration;
@@ -64,6 +113,7 @@ static void keep(lf_engine *e, decoder *d) {
   if (!atomic_load(&e->stop) && e->serial == d->serial) {
     e->ring[(e->head + e->count) % LF_PICTURES] = (lf_picture){held, pts, d->serial};
     e->count++;
+    e->hardware = hardware;
     held = NULL;
     pthread_cond_broadcast(&e->changed);
   }
@@ -71,13 +121,52 @@ static void keep(lf_engine *e, decoder *d) {
   av_frame_free(&held);
 }
 
+/* The device let us down (one rejected packet is enough): software for the rest
+ * of this playback, reopened by seeking to where we are, which sends the stream
+ * again. The seek flushes sound too, so a short gap can be heard. */
+static void give_up_hardware(lf_engine *e, decoder *d) {
+  d->broken = 1;
+  avcodec_free_context(&d->codec);
+  lf_seek(e, 0, 1);
+}
+
+/* Bring a picture out of the device; the ring holds only system memory. */
+static int download(AVFrame *frame) {
+  AVFrame *copy = av_frame_alloc();
+  int ok = copy && av_hwframe_transfer_data(copy, frame, 0) >= 0 && av_frame_copy_props(copy, frame) >= 0;
+  if (ok) {
+    av_frame_unref(frame);
+    av_frame_move_ref(frame, copy);
+  }
+  av_frame_free(&copy);
+  return ok;
+}
+
 static void decode(lf_engine *e, decoder *d, const AVPacket *pkt) {
-  if (!d->codec || (avcodec_send_packet(d->codec, pkt) < 0 && pkt))
-    return; /* a damaged packet is skipped */
-  while (!atomic_load(&e->stop) && avcodec_receive_frame(d->codec, d->frame) >= 0) {
-    keep(e, d);
+  if (!d->codec)
+    return;
+  int on_device = d->codec->hw_device_ctx != NULL;
+  int err = avcodec_send_packet(d->codec, pkt);
+  if (err < 0 && pkt) {
+    if (on_device)
+      give_up_hardware(e, d);
+    return; /* in software a damaged packet is skipped */
+  }
+  while (!atomic_load(&e->stop)) {
+    err = avcodec_receive_frame(d->codec, d->frame);
+    if (err < 0)
+      break;
+    int hardware = d->frame->hw_frames_ctx != NULL;
+    if (hardware && !download(d->frame)) {
+      av_frame_unref(d->frame);
+      give_up_hardware(e, d);
+      return;
+    }
+    keep(e, d, hardware);
     av_frame_unref(d->frame);
   }
+  if (on_device && err != AVERROR(EAGAIN) && err != AVERROR_EOF && err < 0)
+    give_up_hardware(e, d);
 }
 
 void *lf_video_decode(void *arg) {
@@ -103,7 +192,7 @@ void *lf_video_decode(void *arg) {
     d.skip_until = item.skip_until;
     switch (item.kind) {
     case LF_ITEM_STREAM:
-      if (!stream_open(&d, &item)) {
+      if (!stream_open(&d, &item, e->want_hardware)) {
         avcodec_free_context(&d.codec);
         lock(e);
         lf_fail(e, "No decoder for this video");
@@ -115,8 +204,9 @@ void *lf_video_decode(void *arg) {
       break;
     case LF_ITEM_EOF:
       decode(e, &d, NULL);
-      if (d.codec)
-        avcodec_flush_buffers(d.codec); /* a later seek may follow */
+      if (!d.codec)
+        break; /* gave up while draining: the seek brings this round again */
+      avcodec_flush_buffers(d.codec); /* a later seek may follow */
       lock(e);
       e->decoded_all = d.serial;
       pthread_cond_broadcast(&e->changed);
@@ -127,6 +217,7 @@ void *lf_video_decode(void *arg) {
   }
   av_frame_free(&d.frame);
   avcodec_free_context(&d.codec);
+  av_buffer_unref(&d.device);
   return NULL;
 }
 

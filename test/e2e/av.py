@@ -6,13 +6,16 @@
   av.py calibrate             check the rig itself against plain mpv
   av.py lazyfin               Lazyfin in the e2e rig: at start, after pause, seek and speed change
                               (MPV_ARGS=--audio-delay=0.3 must then fail)
+  LAZYFIN_ENGINE=native av.py lazyfin
+                              the same for the native engine (AUDIO_SHIFT=0.3, a clip with late sound, must fail)
+                              DRIFT=1200: measure at start and again after that many seconds, nothing else
 
 Sound only ever goes to a null sink that this script creates and removes."""
 
 import json, os, re, signal, socket, statistics, subprocess, sys, tempfile, time
 
 LIMIT_MS = 80
-NAME = "lazyfin-test"
+NAME = f"lazyfin-test-{os.getpid()}"  # per run: two runs must not see each other's streams
 
 
 def ffmpeg(*args):
@@ -84,6 +87,17 @@ class NullSink:
     def mpv_args(self):
         return ["--no-config", "--ao=pulse", f"--audio-device=pulse/{self.name}",
                 f"--audio-client-name={NAME}", "--audio-fallback-to-null=yes"]
+
+    def native_env(self):
+        """For the native engine, which takes the default device: name ours, and forbid any other."""
+        return {"PULSE_SINK": self.name, "PULSE_PROP_OVERRIDE":
+                f"application.name={NAME} node.dont-fallback=true node.dont-reconnect=true node.dont-move=true"}
+
+    def strays(self):
+        """Is a stream of Lazyfin's anywhere but here? Under either name, in case the override was lost."""
+        mine = next(s["index"] for s in pactl_list("sinks") if s["name"] == self.name)
+        return any(s["sink"] != mine for s in pactl_list("sink-inputs")
+                   if s["properties"].get("application.name") in (NAME, "lazyfin"))
 
     def players(self):
         """The sink of each stream our players have open."""
@@ -163,15 +177,40 @@ def calibrate():
             xvfb.wait()
 
 
+def told_sink(sink):
+    """The running Lazyfin has the null sink in its environment: checked before anything can sound."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/comm") as c, open(f"/proc/{pid}/environ", "rb") as e:
+                if c.read().strip() == "lazyfin":
+                    env = e.read().split(b"\0")
+                    if b"LAZYFIN_E2E=1" in env:
+                        found.append(f"PULSE_SINK={sink.name}".encode() in env and b"LAZYFIN_ENGINE=native" in env)
+        except OSError:
+            pass
+    return found == [True]
+
+
 def lazyfin():
+    native = os.environ.get("LAZYFIN_ENGINE") == "native"
     rig = os.path.join(os.path.dirname(os.path.abspath(__file__)), "e2e.sh")
     with tempfile.TemporaryDirectory(prefix="lazyfin-av-") as tmp:
         media = os.path.join(tmp, "clip.mkv")
-        clip(media)
+        drift = int(os.environ.get("DRIFT", "0"))
+        clip(media, 300 + drift)
+        shift = float(os.environ.get("AUDIO_SHIFT", "0"))
+        if shift:
+            late = os.path.join(tmp, "late.mkv")
+            ffmpeg("-i", media, "-itsoffset", str(shift), "-i", media, "-map", "0:v", "-map", "1:a", "-c", "copy", late)
+            media = late
         with NullSink() as sink:
             env = {**os.environ, "E2E_VIDEO": media,
                    # The caller's own arguments first: the sink always wins.
                    "MPV_ARGS": " ".join([os.environ.get("MPV_ARGS", ""), *sink.mpv_args()])}
+            if native:
+                env.pop("LAZYFIN_AUDIO", None)
+                env.update(sink.native_env())
             # A refused "up" has started nothing, and "down" would stop someone else's run.
             if subprocess.run([rig, "up"], env=env).returncode:
                 raise SystemExit("the rig did not start")
@@ -182,17 +221,31 @@ def lazyfin():
                 def measure(label, speed=1):
                     time.sleep(4)
                     out = os.path.join(tmp, "rec.mkv")
+                    if sink.strays():
+                        raise SystemExit("a stream left the null sink")
+                    label = f"load {os.getloadavg()[0]:.1f}, {label}"
                     capture(out, sink, ":99", "1280x800", 16)
                     return report(out, label, speed)
 
+                if native and not told_sink(sink):
+                    raise SystemExit("Lazyfin was not told to use the null sink; not playing")
                 key("Return")
                 for _ in range(100):
+                    if sink.strays():
+                        raise SystemExit("a stream is not on the null sink")
                     if sink.holds_player():
                         break
                     time.sleep(0.1)
                 else:
                     raise SystemExit("no player on the null sink")
                 worst = [measure("at start: ")]
+                if drift:
+                    for _ in range(drift // 10):
+                        time.sleep(10)
+                        if sink.strays():
+                            raise SystemExit("a stream left the null sink")
+                    worst.append(measure(f"after {drift // 60} minutes: "))
+                    return max(worst) >= LIMIT_MS
                 key("space")
                 time.sleep(3)
                 key("space")

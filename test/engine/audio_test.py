@@ -9,7 +9,7 @@ import array, math, os, statistics, subprocess, sys
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "e2e")]
-from av import NullSink, ffmpeg
+from av import NAME, NullSink, ffmpeg
 
 CBITS = os.environ.get("CBITS", os.path.join(HERE, "..", "..", "cbits"))
 BUILD = os.environ.get("BUILD", "/tmp/lazyfin-audio-test")
@@ -39,7 +39,7 @@ def samples(path):
 
 def on_sink(binary, sink, volume):
     """Play sync.mkv; returns (offsets in ms of each beep against the clock, peak sample)."""
-    env = {**os.environ, "PULSE_SINK": sink.name, "PULSE_PROP_OVERRIDE": "application.name=lazyfin-test"}
+    env = {**os.environ, "PULSE_SINK": sink.name, "PULSE_PROP_OVERRIDE": f"application.name={NAME}"}
     rec = os.path.join(BUILD, "rec.mkv")
     player = subprocess.Popen([binary, "device", os.path.join(MEDIA, "sync.mkv"), str(volume)], env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

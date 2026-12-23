@@ -523,6 +523,7 @@ lf_engine *lf_open(const lf_config *c, int *error) {
 
   e->url = location(c->url);
   e->audio_only = c->audio_only;
+  e->want_hardware = c->hardware_decode;
   e->want_audio = c->audio_track;
   e->start = e->position = c->start > 0 ? c->start : 0;
   e->duration = -1;
@@ -627,6 +628,7 @@ void lf_get_status(lf_engine *e, lf_status *out) {
   out->speed = e->speed;
   out->volume = e->volume;
   out->muted = e->muted;
+  out->hardware = e->hardware;
   out->audio_failed = e->has_audio && !lf_sound(e);
   out->tracks_revision = e->tracks_revision;
   memcpy(out->error, e->error, sizeof out->error);

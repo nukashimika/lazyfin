@@ -13,10 +13,10 @@ sys.path.insert(0, HERE)
 import server
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
-LIBS = "libass libavcodec libavfilter libavformat libavutil libpulse libswresample libswscale".split()
+LIBS = "libass libavcodec libavfilter libavformat libavutil libpulse libswresample libswscale sdl2".split()
 CASES = """arguments play play-mp4 play-silent play-short-audio play-late-audio play-hevc10 play-hls
 play-ts-change play-flac play-mp3 truncated missing garbage rate paused aspect cover-art tracks stop wake
-stall cycles concurrent seek estimated-duration subs subs-http leaks tls audio""".split()
+stall cycles concurrent seek estimated-duration subs subs-http bitmap leaks tls audio""".split()
 
 
 def main(args):
@@ -36,8 +36,9 @@ def main(args):
     flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", *LIBS], text=True))
     suffix = "-tsan" if tsan else ""
     binary, subs = os.path.join(out, "harness" + suffix), os.path.join(out, "subs_check" + suffix)
+    bitmap = os.path.join(out, "bitmap_check" + suffix)
     sanitize = "thread" if tsan else "address,undefined"
-    for program, source in ((binary, "harness.c"), (subs, "subs_check.c")):
+    for program, source in ((binary, "harness.c"), (subs, "subs_check.c"), (bitmap, "bitmap_check.c")):
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
                         "-pthread", "-g", "-O1", "-fno-omit-frame-pointer", f"-fsanitize={sanitize}",
                         "-fno-sanitize-recover=all", "-I" + os.path.join(ROOT, "cbits"), "-o", program,
@@ -63,6 +64,8 @@ def main(args):
         elif case == "subs-http":
             web = server.serve(media)[0]
             argv = [subs, media, f"http://127.0.0.1:{web.server_port}", server.DEFAULT_AUTH]
+        elif case == "bitmap":
+            argv = [bitmap, media]
         elif case == "leaks":
             argv = [sys.executable, "-I", os.path.join(HERE, "leaks.py"), binary, "fetch", "{url}", "{header}"]
         elif case == "audio":
@@ -72,7 +75,7 @@ def main(args):
         else:
             argv = [binary, case, media]
         try:
-            r = subprocess.run(argv, env=env, timeout=200 if case in ("cycles", "audio", "subs", "subs-http") or tsan else 40,
+            r = subprocess.run(argv, env=env, timeout=200 if case in ("cycles", "audio", "subs", "subs-http", "bitmap") or tsan else 40,
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
             code, said = r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:

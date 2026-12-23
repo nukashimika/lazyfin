@@ -1,17 +1,44 @@
-/* Text subtitles: decoded to ASS events and drawn by libass, one track each,
- * embedded and external alike. Bitmap subtitles are not drawn yet (N51). */
+/* Subtitles, embedded and external alike, one slot each. Text is decoded to ASS
+ * events and drawn by libass; picture subtitles (PGS, DVD, DVB) are kept as
+ * run-length coded cues and scaled onto the picture. */
 #include "video_priv.h"
 #include "lf_net.h"
 
 #include <ass/ass.h>
 #include <libavcodec/codec_desc.h>
 #include <libavutil/mem.h>
+#include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* Run-length coded picture cues. An embedded track keeps a window around what
+ * is being read (there may be dozens of tracks); an external file is read once,
+ * front to back, so it keeps everything up to a much larger bound. */
+#define WINDOW_BYTES (8 << 20)
+#define FILE_BYTES (256 << 20)
+
+typedef struct patch {
+  int x, y, w, h;
+  uint32_t palette[256]; /* 0xAARRGGBB */
+  uint8_t *runs;         /* (length, index) pairs, row after row */
+  size_t size;
+} patch;
+
+/* What the canvas shows from start on: nothing, if there are no patches. */
+typedef struct cue {
+  long long start, end; /* ms; the next cue ends it too */
+  int canvas_width, canvas_height, count;
+  patch *patches;
+} cue;
+
 typedef struct slot {
-  ASS_Track *track; /* NULL: nothing to draw */
+  ASS_Track *track; /* text; NULL for pictures */
   AVCodecContext *codec;
+  cue *cues; /* sorted by start */
+  int cue_count, cue_room;
+  size_t bytes;
+  int whole; /* an external file */
 } slot;
 
 struct lf_subs {
@@ -21,6 +48,19 @@ struct lf_subs {
   int count;
   slot slots[];
 };
+
+static size_t cue_bytes(const cue *c) {
+  size_t bytes = sizeof *c;
+  for (int i = 0; i < c->count; i++)
+    bytes += sizeof c->patches[i] + c->patches[i].size;
+  return bytes;
+}
+
+static void cue_free(cue *c) {
+  for (int i = 0; i < c->count; i++)
+    free(c->patches[i].runs);
+  free(c->patches);
+}
 
 static void quiet(int level, const char *format, va_list args, void *data) {
   (void)level, (void)format, (void)args, (void)data;
@@ -47,6 +87,9 @@ void lf_subs_free(lf_subs *s) {
   for (int i = 0; i < s->count; i++) {
     if (s->slots[i].track)
       ass_free_track(s->slots[i].track);
+    for (int c = 0; c < s->slots[i].cue_count; c++)
+      cue_free(&s->slots[i].cues[c]);
+    free(s->slots[i].cues);
     avcodec_free_context(&s->slots[i].codec);
   }
   if (s->renderer)
@@ -65,8 +108,9 @@ void lf_subs_font(lf_subs *s, const char *name, const uint8_t *data, int size) {
 
 void lf_subs_open(lf_subs *s, int i, const AVCodecParameters *par, AVRational time_base) {
   const AVCodecDescriptor *kind = avcodec_descriptor_get(par->codec_id);
-  if (!kind || !(kind->props & AV_CODEC_PROP_TEXT_SUB))
+  if (!kind || !(kind->props & (AV_CODEC_PROP_TEXT_SUB | AV_CODEC_PROP_BITMAP_SUB)))
     return;
+  int text = !!(kind->props & AV_CODEC_PROP_TEXT_SUB);
   const AVCodec *codec = avcodec_find_decoder(par->codec_id);
   AVCodecContext *c = codec ? avcodec_alloc_context3(codec) : NULL;
   if (!c || avcodec_parameters_to_context(c, par) < 0) {
@@ -79,10 +123,10 @@ void lf_subs_open(lf_subs *s, int i, const AVCodecParameters *par, AVRational ti
     return;
   }
   pthread_mutex_lock(&s->lock);
-  ASS_Track *track = ass_new_track(s->library);
+  ASS_Track *track = text ? ass_new_track(s->library) : NULL;
   if (track && c->subtitle_header)
     ass_process_codec_private(track, (const char *)c->subtitle_header, c->subtitle_header_size);
-  s->slots[i] = (slot){track, c};
+  s->slots[i] = (slot){.track = track, .codec = c};
   pthread_mutex_unlock(&s->lock);
 }
 
@@ -100,9 +144,95 @@ static void drop_repeat(ASS_Track *track) {
   }
 }
 
+static int patch_copy(patch *to, const AVSubtitleRect *from) {
+  *to = (patch){.x = from->x, .y = from->y, .w = from->w, .h = from->h};
+  if (from->w <= 0 || from->h <= 0 || !from->data[0] || !from->data[1])
+    return 0;
+  int colours = from->nb_colors < 256 ? from->nb_colors : 256;
+  memcpy(to->palette, from->data[1], (size_t)colours * 4);
+  uint8_t *runs = malloc((size_t)from->w * from->h * 2);
+  if (!runs)
+    return 0;
+  size_t n = 0;
+  for (int y = 0; y < from->h; y++) {
+    const uint8_t *row = from->data[0] + (size_t)y * from->linesize[0];
+    for (int x = 0, length; x < from->w; x += length) {
+      for (length = 1; length < 255 && x + length < from->w && row[x + length] == row[x]; length++) {
+      }
+      runs[n++] = (uint8_t)length;
+      runs[n++] = row[x];
+    }
+  }
+  uint8_t *fitted = realloc(runs, n);
+  to->runs = fitted ? fitted : runs;
+  to->size = n;
+  return 1;
+}
+
+/* Insert in order; one with the same start replaces, as after a seek. When over
+ * budget, those farthest from the new one go. */
+static void keep_cue(slot *to, cue fresh) {
+  int at = 0;
+  while (at < to->cue_count && to->cues[at].start < fresh.start)
+    at++;
+  if (at < to->cue_count && to->cues[at].start == fresh.start) {
+    to->bytes -= cue_bytes(&to->cues[at]);
+    cue_free(&to->cues[at]);
+  } else {
+    if (to->cue_count == to->cue_room) {
+      int room = to->cue_room ? to->cue_room * 2 : 64;
+      cue *grown = realloc(to->cues, (size_t)room * sizeof *grown);
+      if (!grown) {
+        cue_free(&fresh);
+        return;
+      }
+      to->cues = grown;
+      to->cue_room = room;
+    }
+    memmove(to->cues + at + 1, to->cues + at, (size_t)(to->cue_count - at) * sizeof *to->cues);
+    to->cue_count++;
+  }
+  to->cues[at] = fresh;
+  to->bytes += cue_bytes(&fresh);
+  while (!to->whole && to->bytes > WINDOW_BYTES && to->cue_count > 1) {
+    int far = fresh.start - to->cues[0].start > to->cues[to->cue_count - 1].start - fresh.start
+                  ? 0
+                  : to->cue_count - 1;
+    to->bytes -= cue_bytes(&to->cues[far]);
+    cue_free(&to->cues[far]);
+    memmove(to->cues + far, to->cues + far + 1, (size_t)(--to->cue_count - far) * sizeof *to->cues);
+  }
+}
+
+/* 1 if the new cue is what should be showing at `showing`. */
+static int feed_pictures(lf_subs *s, slot *to, const AVSubtitle *sub, long long pts,
+                         long long duration, double showing) {
+  cue fresh = {.start = pts + sub->start_display_time,
+               .end = LLONG_MAX,
+               /* DVB without a display definition is in PAL coordinates. */
+               .canvas_width = to->codec->width > 0 ? to->codec->width : 720,
+               .canvas_height = to->codec->height > 0 ? to->codec->height : 576};
+  if (sub->end_display_time != UINT32_MAX && sub->end_display_time > sub->start_display_time)
+    fresh.end = pts + sub->end_display_time;
+  else if (duration > 0 && sub->num_rects)
+    fresh.end = fresh.start + duration;
+  fresh.patches = sub->num_rects ? calloc(sub->num_rects, sizeof *fresh.patches) : NULL;
+  for (unsigned r = 0; fresh.patches && r < sub->num_rects; r++)
+    if (sub->rects[r]->type == SUBTITLE_BITMAP && patch_copy(&fresh.patches[fresh.count], sub->rects[r]))
+      fresh.count++;
+  int covers = showing * 1000 >= fresh.start && showing * 1000 < fresh.end;
+  pthread_mutex_lock(&s->lock);
+  if (to->whole && to->bytes + cue_bytes(&fresh) > FILE_BYTES)
+    cue_free(&fresh); /* the end is lost, not the beginning */
+  else
+    keep_cue(to, fresh);
+  pthread_mutex_unlock(&s->lock);
+  return covers;
+}
+
 int lf_subs_feed(lf_subs *s, int i, const AVPacket *pkt, double showing) {
   slot *to = &s->slots[i];
-  if (!to->track || pkt->pts == AV_NOPTS_VALUE)
+  if (!to->codec || pkt->pts == AV_NOPTS_VALUE)
     return 0;
   AVSubtitle sub;
   int got = 0, covers = 0;
@@ -110,8 +240,14 @@ int lf_subs_feed(lf_subs *s, int i, const AVPacket *pkt, double showing) {
   if (avcodec_decode_subtitle2(to->codec, &sub, &got, pkt) < 0 || !got)
     return 0;
   double tb = av_q2d(to->codec->pkt_timebase);
-  long long start = (long long)(pkt->pts * tb * 1000) + sub.start_display_time;
-  long long duration = (long long)(pkt->duration * tb * 1000);
+  long long pts = llround(pkt->pts * tb * 1000);
+  long long start = pts + sub.start_display_time;
+  long long duration = llround(pkt->duration * tb * 1000);
+  if (!to->track) {
+    covers = feed_pictures(s, to, &sub, pts, duration, showing);
+    avsubtitle_free(&sub);
+    return covers;
+  }
   if (duration <= 0)
     duration = sub.end_display_time != UINT32_MAX && sub.end_display_time > sub.start_display_time
                    ? sub.end_display_time - sub.start_display_time
@@ -147,6 +283,7 @@ void lf_subs_load(lf_subs *s, int i, struct lf_net *net, const char *url, AVIOIn
     goto done;
   if (fmt->nb_streams && fmt->streams[0]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
     lf_subs_open(s, i, fmt->streams[0]->codecpar, fmt->streams[0]->time_base);
+    s->slots[i].whole = 1;
     while (av_read_frame(fmt, pkt) >= 0) {
       if (pkt->stream_index == 0)
         lf_subs_feed(s, i, pkt, 0);
@@ -175,16 +312,79 @@ static void blend(uint8_t *rgb, int width, const ASS_Image *image) {
   }
 }
 
+/* One source pixel into a premultiplied sum, by the share of it covered. */
+static void take(const uint8_t *pixels, const patch *p, int x, int y, double share, double sum[4]) {
+  uint32_t c = p->palette[pixels[(size_t)y * p->w + x]];
+  double a = (c >> 24) / 255.0 * share;
+  sum[0] += (c >> 16 & 0xff) * a;
+  sum[1] += (c >> 8 & 0xff) * a;
+  sum[2] += (c & 0xff) * a;
+  sum[3] += a;
+}
+
+/* Scale by (sx, sy) onto the picture, each target pixel the average of the
+ * source area it covers. */
+static void draw_patch(const patch *p, double sx, double sy, double ox, double oy, uint8_t *rgb,
+                       int width, int height) {
+  uint8_t *pixels = malloc((size_t)p->w * p->h);
+  if (!pixels)
+    return;
+  for (size_t i = 0, n = 0; i + 1 < p->size; i += 2) {
+    memset(pixels + n, p->runs[i + 1], p->runs[i]);
+    n += p->runs[i];
+  }
+  /* Where the patch lands, pushed back inside if the picture is smaller than
+   * the canvas. */
+  double px = fmax(0, fmin(ox + p->x * sx, width - p->w * sx));
+  double py = fmax(0, fmin(oy + p->y * sy, height - p->h * sy));
+  int left = (int)floor(px), right = (int)fmin(width, ceil(px + p->w * sx));
+  int top = (int)floor(py), bottom = (int)fmin(height, ceil(py + p->h * sy));
+  for (int y = top; y < bottom; y++) {
+    double y0 = (y - py) / sy, y1 = (y + 1 - py) / sy;
+    for (int x = left; x < right; x++) {
+      double x0 = (x - px) / sx, x1 = (x + 1 - px) / sx, sum[4] = {0};
+      for (int v = (int)fmax(0, floor(y0)); v < p->h && v < y1; v++)
+        for (int u = (int)fmax(0, floor(x0)); u < p->w && u < x1; u++)
+          take(pixels, p, u, v,
+               (fmin(x1, u + 1) - fmax(x0, u)) * (fmin(y1, v + 1) - fmax(y0, v)), sum);
+      double area = (x1 - x0) * (y1 - y0), clear = 1 - sum[3] / area;
+      uint8_t *to = rgb + 3 * ((size_t)y * width + x);
+      for (int c = 0; c < 3; c++)
+        to[c] = (uint8_t)fmin(255, to[c] * clear + sum[c] / area + 0.5);
+    }
+  }
+  free(pixels);
+}
+
+static void draw_cues(const slot *from, long long at, uint8_t *rgb, int width, int height) {
+  const cue *now = NULL;
+  for (int i = 0; i < from->cue_count && from->cues[i].start <= at; i++)
+    now = &from->cues[i];
+  if (!now || at >= now->end)
+    return;
+  double sx = (double)width / now->canvas_width, sy = (double)height / now->canvas_height;
+  /* PGS pixels are square and its canvas may be the uncropped 16:9 frame: one
+   * scale, centred. DVD and DVB stretch with their (anamorphic) picture. */
+  if (from->codec->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE)
+    sx = sy = fmax(sx, sy);
+  double ox = (width - now->canvas_width * sx) / 2, oy = (height - now->canvas_height * sy) / 2;
+  for (int i = 0; i < now->count; i++)
+    draw_patch(&now->patches[i], sx, sy, ox, oy, rgb, width, height);
+}
+
 void lf_subs_draw(lf_subs *s, int i, double seconds, uint8_t *rgb, int width, int height) {
   pthread_mutex_lock(&s->lock);
   ASS_Track *track = s->slots[i].track;
+  /* The half millisecond keeps a line that starts with this picture. */
+  long long at = (long long)(seconds * 1000 + 0.5);
+  if (!track)
+    draw_cues(&s->slots[i], at, rgb, width, height);
   if (track && !s->renderer && (s->renderer = ass_renderer_init(s->library)))
     ass_set_fonts(s->renderer, NULL, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
   if (track && s->renderer) {
     ass_set_frame_size(s->renderer, width, height);
     ass_set_storage_size(s->renderer, width, height);
-    /* The half millisecond keeps a line that starts with this picture. */
-    for (ASS_Image *image = ass_render_frame(s->renderer, track, (long long)(seconds * 1000 + 0.5), NULL);
+    for (ASS_Image *image = ass_render_frame(s->renderer, track, at, NULL);
          image; image = image->next)
       blend(rgb, width, image);
   }

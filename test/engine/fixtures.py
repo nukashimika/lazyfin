@@ -94,6 +94,8 @@ def build(out):
            "-c:a:0", "aac", "-ac:a:0", "2", "-c:a:1", "libmp3lame", "-ac:a:1", "1", "-c:a:2", "ac3", "-ac:a:2", "6",
            "-c:s:0", "srt", "-c:s:1", "ass", "-c:s:2", "copy", "-c:s:3", "dvdsub", *meta, p("tracks.mkv"))
 
+    ffmpeg(*VIDEO, "-fix_sub_duration", "-i", p("bitmap.sup"), "-map", "0:v", "-map", "1:s", *X264,
+           "-c:s", "dvbsub", p("dvb.mkv"))
     ffmpeg(*tone(440), "-c:a", "flac", p("song.flac"))
     ffmpeg("-f", "lavfi", "-i", "testsrc2=size=300x300:duration=1", "-frames:v", "1", p("cover.png"))
     ffmpeg(*tone(440, 44100), "-i", p("cover.png"), "-map", "0", "-map", "1", "-c:a", "libmp3lame",

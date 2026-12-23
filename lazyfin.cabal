@@ -67,6 +67,7 @@ library
     Playback.Mpv
     Playback.Native
     Playback.Protocol
+    Playback.Window
     Terminal.Graphics
     UI.App
     UI.Base
@@ -91,6 +92,7 @@ library
     cbits/queue.c
     cbits/subtitle.c
     cbits/video.c
+    cbits/window.c
   include-dirs:   cbits
   cc-options:     -std=c11 -D_GNU_SOURCE -Wall -Wextra -pthread
   if flag(werror-c)
@@ -107,6 +109,7 @@ library
     , libpulse
     , libswresample
     , libswscale
+    , sdl2
 
 executable lazyfin
   import:         shared

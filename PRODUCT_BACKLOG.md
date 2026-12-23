@@ -4,7 +4,8 @@ Goal and team: `PROJECT_CHARTER.md`. Every story also meets `DEFINITION_OF_DONE.
 does through mpv today (`src/Playback/`, `src/Jellyfin/Negotiate.hs`).
 
 Points are **proposed** (by `owner`) until the story's owner has estimated; a trailing `p` marks them.
-Status: Todo, Doing, Review, Done. Evidence is stated as compiles / mocks / real server.
+Status: Todo, Doing, Review (code exists, not accepted), Done (accepted by `main`). Evidence is stated as compiles /
+mocks / real server.
 
 Until N50, the native engine is chosen by a development switch and mpv stays the default, so `main` keeps working.
 
@@ -13,50 +14,49 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
 | N00 | Backlog and integration audit | owner | 2p | Review | Every charter "must not regress" item maps to a story; mpv-specific code listed with `file:line` |
-| N01 | Engine architecture | architect | 3 | Review | `ARCHITECTURE.md` fixes the player boundary, threads, ownership of every FFmpeg object, shutdown order and libraries linked |
-| N02 | Audio and clock design | audio | 2 | Todo | Output library, master clock, behaviour with no audio stream and with a stalled device are written down |
+| N01 | Engine architecture | architect | 3 | Done | `ARCHITECTURE.md` fixes the player boundary, threads, ownership of every FFmpeg object, shutdown order and libraries linked |
+| N02 | Audio and clock design | audio | 2 | Doing | Output library, master clock, behaviour with no audio stream and with a stalled device are written down |
 
 ## Sprint 1: local video
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N10 | As a developer, I want the FFmpeg libraries built into the project, so that the engine can be worked on | devops | 3p | Todo | `scripts/ci.sh` builds C with `-Wall -Wextra -Werror` and Haskell with `-Werror`; a missing library fails at configure with its name |
-| N11 | As a user, I want a local file's picture in the terminal | graphics | 8 | Todo | H.264 MKV and MP4 and the demo clips play in Ghostty through the existing Kitty path at source rate (30 fps fixture, at least 25 shown, no blank samples); aspect ratio includes sample aspect and rotation; attached cover art is not treated as video |
-| N12 | As a user, I want playback to start, end and fail cleanly | graphics | 8 | Todo | `StartPlayer` contract holds: returns promptly, exactly one `Ended`, last; end of file is `Finished`, quit is `Stopped`, unreadable or corrupt input is `Failed`; quit returns within 2 s even while blocked on input; 100 start/stop cycles leak no memory, threads, descriptors or `/dev/shm` objects |
-| N13 | As a user, I want the picture to follow the window size | graphics | 2 | Todo | After resize, frames are rendered at the new size under the current cap; position and pause unchanged; a slow terminal drops frames without slowing playback |
-| N14 | As a user, I want other programs unable to make the engine print over my screen or see my files | graphics | 1 | Todo | Library logging never reaches stdout or stderr; the engine reads no user configuration file, except the font configuration libass reaches through fontconfig |
+| N10 | As a developer, I want the FFmpeg libraries built into the project, so that the engine can be worked on | devops | 3p | Doing | `scripts/ci.sh` builds C with `-Wall -Wextra -Werror` and Haskell with `-Werror`; a missing library fails at configure with its name |
+| N11 | As a user, I want a local file's picture in the terminal | graphics | 8 | Review | H.264 MKV and MP4 and the demo clips play in Ghostty through the existing Kitty path at source rate (30 fps fixture, at least 25 shown, no blank samples); aspect ratio includes sample aspect and rotation; attached cover art is not treated as video |
+| N12 | As a user, I want playback to start, end and fail cleanly | graphics | 8 | Review | `StartPlayer` contract holds: returns promptly, exactly one `Ended`, last; end of file is `Finished`, quit is `Stopped`, unreadable or corrupt input is `Failed`; quit returns within 2 s even while blocked on input; 100 start/stop cycles leak no memory, threads, descriptors or `/dev/shm` objects |
+| N13 | As a user, I want the picture to follow the window size | graphics | 2 | Review | After resize, frames are rendered at the new size under the current cap; position and pause unchanged; a slow terminal drops frames without slowing playback |
+| N14 | As a user, I want other programs unable to make the engine print over my screen or see my files | graphics | 1 | Review | Library logging never reaches stdout or stderr; the engine reads no user configuration file, except the font configuration libass reaches through fontconfig |
 
 ## Sprint 2: audio and A/V sync
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N20 | As a user, I want to hear the file | audio | 5 | Todo | AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; multichannel is downmixed to the device; the system default device is used; `PULSE_SINK` selects another (test: two capture sinks, sound arrives only on the named one; a wrong name plays elsewhere without error, so the test checks the sink) |
-| N21 | As a user, I want sound and picture in step | audio | 8 | Todo | `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms |
-| N22 | As a user, I want music without a video surface | audio | 1 | Todo | `playAudioOnly` draws nothing, including embedded cover art; song duration and end are reported; queue advances |
-| N23 | As a user, I want playback to survive the sound device | audio | 3 | Todo | No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays |
+| N20 | As a user, I want to hear the file | audio | 5 | Review | AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); the system default device is used; `PULSE_SINK` selects another (test: two capture sinks, sound arrives only on the named one; a wrong name plays elsewhere without error, so the test checks the sink) |
+| N21 | As a user, I want sound and picture in step | audio | 8 | Doing | `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms |
+| N22 | As a user, I want music without a video surface | audio | 1 | Review | `playAudioOnly` draws nothing, including embedded cover art; song duration and end are reported; queue advances |
+| N23 | As a user, I want playback to survive the sound device | audio | 3 | Review | No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays |
+| N24 | As a user with surround speakers, I want every channel on its own speaker | audio | 3p | Review | A 5.1 file on a 5.1 sink puts each channel on its speaker; stereo and AUX sinks get a downmix (`test/engine/multichannel.py`); required before N50 |
 
 ## Sprint 3: controls, state and TUI
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N30 | As a user, I want to pause and seek | audio, graphics | 8 | Todo | `TogglePause`, `SetPaused`, `SeekBy`, `SeekTo` work, also while paused (new picture shown); absolute seek and resume start land within 1 s on a long-GOP file; repeated key presses stay responsive; seeking past the end is `Finished`; sync holds after seek and pause |
-| N31 | As a user, I want volume, mute and speed | audio | 5 | Todo | Volume 0-100 with mpv's cubic loudness curve; muted reports 0; `SetVolume` unmutes; speed 0.25-4 keeps pitch and sync under 80 ms at 1.5x |
-| N32 | As a user, I want the controls to show what is really happening | tui | 5p | Doing | Status carries position, duration (none for live), pause, speed, volume, tracks, chapter; position never reports 0 before a resume point loads or after a failed load; updates on change and about once a second |
-| N33 | As a user, I want chapters | tui | 2p | Todo | Keys and list work with server chapters; without them the keys step through the file's own; stepping back more than 3 s into a chapter returns to its start |
-| N34 | As a user, I want the native player behind every existing control | tui | 5p | Todo | Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf` |
+| N30 | As a user, I want to pause and seek | audio, graphics | 8 | Review | `TogglePause`, `SetPaused`, `SeekBy`, `SeekTo` work, also while paused (new picture shown); absolute seek and resume start land within 1 s on a long-GOP file; repeated key presses stay responsive; seeking past the end is `Finished`; sync holds after seek and pause |
+| N31 | As a user, I want volume, mute and speed | audio | 5 | Review | Volume 0-100 with mpv's cubic loudness curve; muted reports 0; `SetVolume` unmutes; speed 0.25-4 keeps pitch and sync under 80 ms at 1.5x |
+| N32 | As a user, I want the controls to show what is really happening | tui | 5p | Review | Status carries position, duration (none for live), pause, speed, volume, tracks, chapter; position never reports 0 before a resume point loads or after a failed load; updates on change and about once a second |
+| N33 | As a user, I want chapters | tui | 2p | Review | Keys and list work with server chapters; without them the keys step through the file's own; stepping back more than 3 s into a chapter returns to its start |
+| N34 | As a user, I want the native player behind every existing control | tui | 5p | Review | Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf` |
 | N35 | As a user, I want `--demo` to resume and seek | jellyfin, graphics | 3 | Todo | Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s |
-| N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Todo | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, arrows seek, `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens |
+| N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Review | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, arrows seek, `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens |
 
 ## Sprint 4: Jellyfin streaming
 
-**Gate:** the engine sends no token over the network until N41 passes; N40, N42 and N52 depend on it. FFmpeg 9.1
-forwards the header to another origin after a 302 and from an HLS playlist entry (`audio`, ffprobe against
-`test/engine/server.py`), so protocol options are not enough: the engine must handle redirects and sub-requests.
+**Token protection (N41) is Done** on fake servers only; no real Jellyfin server has been used.
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N41 | As a user, I want my token to stay between me and my server | jellyfin | 5 | Doing | Certificate and host name verified on **every** request including HLS playlists, segments and keys (self-signed fixture fails as `TlsFailure`-like message); network input cannot open `file:` or other local protocols; the header is never sent to another origin by redirect or playlist entry; `test/engine/leaks.py` passes with the engine's command (then added to `scripts/ci.sh`) |
-| N40 | As a user, I want to direct play from my server | jellyfin | 3 | Todo | Static stream plays over HTTP and HTTPS with the `Authorization` header; resume and seek use range requests; no token in URL, argv, logs or errors (`api_key` stripped) |
+| N41 | As a user, I want my token to stay between me and my server | jellyfin | 5 | Done | Certificate and host name verified on **every** request including HLS playlists, segments and keys (self-signed fixture fails as `TlsFailure`-like message); network input cannot open `file:` or other local protocols; the header is never sent to another origin by redirect or playlist entry; `test/engine/leaks.py` passes with the engine's command (then added to `scripts/ci.sh`) |
+| N40 | As a user, I want to direct play from my server | jellyfin | 3 | Doing | Static stream plays over HTTP and HTTPS with the `Authorization` header; resume and seek use range requests; no token in URL, argv, logs or errors (`api_key` stripped) |
 | N42 | As a user, I want direct stream and transcoding | jellyfin | 5 | Todo | HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; method shown; changing audio or subtitle restarts at the same position |
 | N43 | As a user, I want the server told what this player can really do | jellyfin | 3 | Todo | `DeviceProfile` matches the linked build and current abilities (see audit); fixtures show transcode requested for what is not supported; nothing advertised that fails to play or render |
 | N44 | As a user, I want reporting and resume to stay right | jellyfin | 2 | Todo | Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point |
@@ -68,11 +68,11 @@ forwards the header to another origin after a 302 and from an HLS playlist entry
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N56 | As a user, I want text subtitles | graphics | 8 | Todo | SRT, VTT, mov_text and ASS/SSA (styles and embedded fonts) show at the right time, also after seek and while paused |
-| N51 | As a user, I want picture subtitles | graphics | 5 | Todo | PGS, DVD and DVB subtitles show, scaled with the picture |
-| N52 | As a user, I want external subtitles from the server | jellyfin | 2 | Todo | Listed after embedded ones in order with title and language, fetched with the header and N41's rules; one that fails to load leaves the others' numbering intact |
-| N53 | As a user, I want to choose audio and subtitle tracks while playing | audio, graphics | 3 | Todo | Audio switch is audible without restarting playback; subtitle switch including off; initial choice and preferences applied; selection reported with Jellyfin indexes (`test/e2e/tracks.py`) |
-| N54 | As a user, I want hardware decoding where it works | graphics | 5 | Todo | Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak |
+| N56 | As a user, I want text subtitles | graphics | 8 | Review | SRT, VTT, mov_text and ASS/SSA (styles and embedded fonts) show at the right time, also after seek and while paused |
+| N51 | As a user, I want picture subtitles | graphics | 5 | Review | PGS, DVD and DVB subtitles show, scaled with the picture |
+| N52 | As a user, I want external subtitles from the server | jellyfin | 2 | Review | Listed after embedded ones in order with title and language, fetched with the header and N41's rules; one that fails to load leaves the others' numbering intact |
+| N53 | As a user, I want to choose audio and subtitle tracks while playing | audio, graphics | 3 | Doing | Audio switch is audible without restarting playback; subtitle switch including off; initial choice and preferences applied; selection reported with Jellyfin indexes (`test/e2e/tracks.py`) |
+| N54 | As a user, I want hardware decoding where it works | graphics | 5 | Review | Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak |
 | N55 | As a user, I want heavy files to play | graphics | 8 | Todo | 1080p H.264 and HEVC at source rate in software on this machine; 4K and 10-bit/HDR measured and recorded, HDR tone-mapped to SDR; frames dropped before audio suffers; CPU and memory compared with mpv |
 
 ## Sprint 6: regression and removal

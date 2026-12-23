@@ -380,6 +380,43 @@ static void fetch(const char *url, const char *header) {
   close_quickly(e);
 }
 
+/* Seconds of media against seconds of real time, over `seconds`. */
+static void rate_over(lf_engine *e, const char *label, double seconds) {
+  double from = status(e).position, at = now();
+  pulled p = pull(e, seconds);
+  double ratio = (status(e).position - from) / (now() - at);
+  fprintf(report, "%s: position %.2f, %.2f s of media per second, %.0f different pictures per second\n", label,
+          status(e).position, ratio, p.distinct / p.seconds);
+}
+
+/* A real sound server, for device.py only: it has named a null sink in the environment. Starts paused and
+ * waits for a line on stdin, so that the caller can check where the sound goes first. */
+static void device(void) {
+  lf_config c = config(path("clip.mkv"));
+  c.null_audio = 0;
+  c.paused = 1;
+  c.video_width = 1280;
+  c.video_height = 720;
+  lf_engine *e = open_config(&c);
+  pull(e, 1);
+  fprintf(report, "ready\n");
+  char line[16];
+  CHECK(fgets(line, sizeof line, stdin), "not told to go");
+  CHECK(!status(e).audio_failed, "no sound output");
+  lf_set_paused(e, 0);
+  pull(e, 1);
+  rate_over(e, "playing", 4);
+  lf_set_paused(e, 1);
+  pull(e, 3);
+  lf_set_paused(e, 0);
+  rate_over(e, "after pause, first 2 s", 2);
+  rate_over(e, "after pause, next 6 s", 6);
+  lf_seek(e, 10, 1);
+  pull(e, 1);
+  rate_over(e, "after seek", 4);
+  close_quickly(e);
+}
+
 /* Every control from another thread while pictures are pulled; for the sanitizers. */
 static void concurrent(void) {
   lf_engine *e = open_file("tracks.mkv");
@@ -428,6 +465,7 @@ static void run(const char *name) {
   else if (IS("cover-art")) cover();
   else if (IS("tracks")) tracks();
   else if (IS("seek")) seek();
+  else if (IS("device")) device();
   else if (IS("estimated-duration")) finish("estimated.mp3", 0, 0);
   else if (IS("stop")) stop();
   else if (IS("wake")) wake();

@@ -1,5 +1,5 @@
-/* Audio pipeline: queue -> decode -> stereo float 48 kHz -> atempo -> gain ->
- * PulseAudio (or nothing). Owner `audio`.
+/* Audio pipeline: queue -> decode -> float 48 kHz in the output's layout ->
+ * atempo -> gain -> PulseAudio (or nothing). Owner `audio`.
  *
  * One thread owns everything here, the PulseAudio main loop included, and no
  * call in it blocks for more than a few milliseconds, so closing is prompt even
@@ -24,9 +24,10 @@
 #include <time.h>
 
 #define RATE 48000
-#define FRAME (2 * sizeof(float))
+#define MAX_CHANNELS 8
 #define BUFFER_SECONDS 0.1
 #define STALL_SECONDS 5.0
+#define PROBE_SECONDS 1.0
 #define GAP_SECONDS 0.05    /* smaller timestamp jitter is left alone */
 #define MAX_GAP_SECONDS 600 /* beyond this the timestamps are not believed */
 
@@ -44,6 +45,9 @@ struct lf_audio {
   pa_context *context;
   pa_stream *stream;
   pa_operation *drain;
+  AVChannelLayout layout; /* of everything from the resampler on */
+  int channels;
+  size_t frame_bytes;
   double null_end;  /* null output: when what was written will have played */
   double null_left; /* and what was left of it at a pause */
   double stalled_since;
@@ -125,13 +129,77 @@ static int device_alive(lf_audio *a) {
          (!a->stream || PA_STREAM_IS_GOOD(pa_stream_get_state(a->stream)));
 }
 
-static void device_open(lf_audio *a) {
-  const pa_sample_spec spec = {PA_SAMPLE_FLOAT32NE, RATE, 2};
+/* Stereo unless the sink has more. */
+static void set_layout(lf_audio *a, uint64_t mask) {
+  av_channel_layout_uninit(&a->layout);
+  av_channel_layout_from_mask(&a->layout, mask);
+  a->channels = a->layout.nb_channels;
+  a->frame_bytes = (size_t)a->channels * sizeof(float);
+}
+
+/* The positions both sides have a name for, in FFmpeg's order. */
+static const struct {
+  uint64_t av;
+  pa_channel_position_t pa;
+} positions[] = {
+    {AV_CH_FRONT_LEFT, PA_CHANNEL_POSITION_FRONT_LEFT},
+    {AV_CH_FRONT_RIGHT, PA_CHANNEL_POSITION_FRONT_RIGHT},
+    {AV_CH_FRONT_CENTER, PA_CHANNEL_POSITION_FRONT_CENTER},
+    {AV_CH_LOW_FREQUENCY, PA_CHANNEL_POSITION_LFE},
+    {AV_CH_BACK_LEFT, PA_CHANNEL_POSITION_REAR_LEFT},
+    {AV_CH_BACK_RIGHT, PA_CHANNEL_POSITION_REAR_RIGHT},
+    {AV_CH_BACK_CENTER, PA_CHANNEL_POSITION_REAR_CENTER},
+    {AV_CH_SIDE_LEFT, PA_CHANNEL_POSITION_SIDE_LEFT},
+    {AV_CH_SIDE_RIGHT, PA_CHANNEL_POSITION_SIDE_RIGHT},
+};
+#define POSITIONS (sizeof positions / sizeof *positions)
+
+/* The sink's speakers, or 0 for "use stereo": two or fewer, or positions with
+ * no meaning (the AUX channels of pro-audio devices). */
+static uint64_t surround_mask(const pa_channel_map *map) {
+  uint64_t mask = 0;
+  if (!map || map->channels <= 2 || map->channels > MAX_CHANNELS)
+    return 0;
+  for (int c = 0; c < map->channels; c++) {
+    size_t i = 0;
+    while (i < POSITIONS && positions[i].pa != map->map[c])
+      i++;
+    if (i == POSITIONS || (mask & positions[i].av))
+      return 0;
+    mask |= positions[i].av;
+  }
+  return mask;
+}
+
+/* A new stream, corked if asked, waited for. With PA_STREAM_FIX_CHANNELS the
+ * server replaces the channel map by the sink's. */
+static int stream_connect(lf_audio *a, const pa_channel_map *map, int flags, double give_up) {
+  const pa_sample_spec spec = {PA_SAMPLE_FLOAT32NE, RATE, map->channels};
   const uint32_t none = (uint32_t)-1;
   const pa_buffer_attr attr = {
-      .maxlength = none, .tlength = (uint32_t)(RATE * BUFFER_SECONDS) * FRAME,
+      .maxlength = none, .tlength = (uint32_t)((size_t)(RATE * BUFFER_SECONDS) * map->channels * sizeof(float)),
       .prebuf = none, .minreq = none, .fragsize = none};
+  a->stream = pa_stream_new(a->context, "playback", &spec, map);
+  if (!a->stream || pa_stream_connect_playback(a->stream, NULL, &attr, (pa_stream_flags_t)flags, NULL, NULL) < 0)
+    return 0;
+  while (pa_stream_get_state(a->stream) != PA_STREAM_READY) {
+    if (!device_alive(a) || now() > give_up || atomic_load(&a->quit))
+      return 0;
+    turn(a, 10);
+  }
+  return 1;
+}
+
+static void stream_drop(lf_audio *a) {
+  pa_stream_disconnect(a->stream);
+  pa_stream_unref(a->stream);
+  a->stream = NULL;
+}
+
+static void device_open(lf_audio *a) {
   double give_up = now() + STALL_SECONDS;
+  pa_channel_map map;
+  uint64_t mask = 0;
 
   a->loop = pa_mainloop_new();
   if (a->loop)
@@ -143,20 +211,32 @@ static void device_open(lf_audio *a) {
       goto fail;
     turn(a, 10);
   }
-  a->stream = pa_stream_new(a->context, "playback", &spec, NULL);
-  a->corked = atomic_load(&a->paused);
-  if (!a->stream ||
-      pa_stream_connect_playback(a->stream, NULL, &attr,
-                                 PA_STREAM_ADJUST_LATENCY | PA_STREAM_INTERPOLATE_TIMING |
-                                     PA_STREAM_AUTO_TIMING_UPDATE |
-                                     (a->corked ? PA_STREAM_START_CORKED : 0),
-                                 NULL, NULL) < 0)
+  /* A silent stream that is never started, to learn the sink's speakers.
+   * Without an answer we play stereo. */
+  pa_channel_map_init_stereo(&map);
+  if (stream_connect(a, &map, PA_STREAM_FIX_CHANNELS | PA_STREAM_START_CORKED, now() + PROBE_SECONDS))
+    mask = surround_mask(pa_stream_get_channel_map(a->stream));
+  if (a->stream)
+    stream_drop(a);
+  if (!device_alive(a) || atomic_load(&a->quit))
     goto fail;
-  while (pa_stream_get_state(a->stream) != PA_STREAM_READY) {
-    if (!device_alive(a) || now() > give_up || atomic_load(&a->quit))
-      goto fail;
-    turn(a, 10);
+  give_up = now() + STALL_SECONDS;
+  if (mask) {
+    set_layout(a, mask);
+    int c = 0;
+    for (size_t i = 0; i < POSITIONS; i++)
+      if (mask & positions[i].av)
+        map.map[c++] = positions[i].pa;
+    map.channels = (uint8_t)c;
   }
+  a->corked = atomic_load(&a->paused);
+  /* Not PA_STREAM_ADJUST_LATENCY: with it, PipeWire 1.6 takes data at 0.6 of
+   * the rate after a cork, until the next flush. */
+  if (!stream_connect(a, &map,
+                      PA_STREAM_INTERPOLATE_TIMING |
+                          PA_STREAM_AUTO_TIMING_UPDATE | (a->corked ? PA_STREAM_START_CORKED : 0),
+                      give_up))
+    goto fail;
   return;
 fail:
   device_fail(a);
@@ -198,7 +278,7 @@ static size_t output_room(lf_audio *a) {
     return queued < BUFFER_SECONDS ? (size_t)((BUFFER_SECONDS - queued) * RATE) : 0;
   }
   size_t bytes = a->stream ? pa_stream_writable_size(a->stream) : 0;
-  return bytes == (size_t)-1 ? 0 : bytes / FRAME;
+  return bytes == (size_t)-1 ? 0 : bytes / a->frame_bytes;
 }
 
 /* Seconds until the last written sample is heard; < 0: not known yet. */
@@ -248,41 +328,41 @@ static void reset(lf_audio *a, unsigned serial) {
 
 static float *pending_space(lf_audio *a, size_t frames) {
   if (a->pending_at) {
-    memmove(a->pending, a->pending + 2 * a->pending_at, a->pending_len * FRAME);
+    memmove(a->pending, a->pending + a->channels * a->pending_at, a->pending_len * a->frame_bytes);
     a->pending_at = 0;
   }
   if (a->pending_len + frames > a->pending_size) {
     size_t size = (a->pending_len + frames) * 2;
-    float *p = realloc(a->pending, size * FRAME);
+    float *p = realloc(a->pending, size * a->frame_bytes);
     if (!p)
       return NULL;
     a->pending = p;
     a->pending_size = size;
   }
-  return a->pending + 2 * a->pending_len;
+  return a->pending + a->channels * a->pending_len;
 }
 
 static void append(lf_audio *a, const float *samples, size_t frames) {
   float *to = pending_space(a, frames);
   if (!to)
     return;
-  memcpy(to, samples, frames * FRAME);
+  memcpy(to, samples, frames * a->frame_bytes);
   a->pending_len += frames;
   a->have_output = 1;
 }
 
 /* abuffer -> atempo [-> atempo] -> abuffersink; atempo goes down to 0.5 only. */
 static int graph_open(lf_audio *a, double speed) {
-  char chain[128];
+  char chain[128], layout[128], format[256];
   AVFilterInOut *in = avfilter_inout_alloc(), *out = avfilter_inout_alloc();
   int ok = 0;
   graph_free(a);
   a->graph = avfilter_graph_alloc();
-  if (!a->graph || !in || !out)
+  if (!a->graph || !in || !out || av_channel_layout_describe(&a->layout, layout, sizeof layout) < 0)
     goto done;
+  snprintf(format, sizeof format, "sample_rate=48000:sample_fmt=flt:channel_layout=%s:time_base=1/48000", layout);
   if (avfilter_graph_create_filter(&a->source, avfilter_get_by_name("abuffer"), "in",
-                                   "sample_rate=48000:sample_fmt=flt:channel_layout=stereo:time_base=1/48000",
-                                   NULL, a->graph) < 0 ||
+                                   format, NULL, a->graph) < 0 ||
       avfilter_graph_create_filter(&a->sink, avfilter_get_by_name("abuffersink"), "out",
                                    NULL, NULL, a->graph) < 0)
     goto done;
@@ -332,9 +412,8 @@ static void stretch(lf_audio *a, const float *samples, size_t frames, double end
   f->format = AV_SAMPLE_FMT_FLT;
   f->sample_rate = RATE;
   f->nb_samples = (int)frames;
-  f->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
-  if (av_frame_get_buffer(f, 0) >= 0) {
-    memcpy(f->data[0], samples, frames * FRAME);
+  if (av_channel_layout_copy(&f->ch_layout, &a->layout) >= 0 && av_frame_get_buffer(f, 0) >= 0) {
+    memcpy(f->data[0], samples, frames * a->frame_bytes);
     if (av_buffersrc_add_frame(a->source, f) >= 0)
       graph_drain(a);
   }
@@ -342,7 +421,7 @@ static void stretch(lf_audio *a, const float *samples, size_t frames, double end
 }
 
 static void silence(lf_audio *a, double from, double seconds) {
-  static const float quiet[2 * 4800];
+  static const float quiet[MAX_CHANNELS * 4800];
   size_t left = (size_t)(seconds * RATE);
   while (left) {
     size_t n = left < 4800 ? left : 4800;
@@ -352,7 +431,6 @@ static void silence(lf_audio *a, double from, double seconds) {
 }
 
 static int resampler(lf_audio *a, const AVFrame *f) {
-  const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
   AVChannelLayout from = {0};
   if (a->swr && f->sample_rate == a->in_rate && f->format == a->in_format &&
       !av_channel_layout_compare(&f->ch_layout, &a->in_layout))
@@ -362,7 +440,7 @@ static int resampler(lf_audio *a, const AVFrame *f) {
     av_channel_layout_default(&from, f->ch_layout.nb_channels);
   else if (av_channel_layout_copy(&from, &f->ch_layout) < 0)
     return 0;
-  int ok = swr_alloc_set_opts2(&a->swr, &stereo, AV_SAMPLE_FMT_FLT, RATE, &from,
+  int ok = swr_alloc_set_opts2(&a->swr, &a->layout, AV_SAMPLE_FMT_FLT, RATE, &from,
                                f->format, f->sample_rate, 0, NULL) >= 0 &&
            swr_init(a->swr) >= 0 &&
            av_channel_layout_copy(&a->in_layout, &f->ch_layout) >= 0;
@@ -387,7 +465,7 @@ static void convert(lf_audio *a, const AVFrame *f) {
   start -= (double)swr_get_delay(a->swr, f->sample_rate) / f->sample_rate;
 
   int room = swr_get_out_samples(a->swr, f->nb_samples);
-  float *out = room > 0 ? malloc((size_t)room * FRAME) : NULL;
+  float *out = room > 0 ? malloc((size_t)room * a->frame_bytes) : NULL;
   if (!out)
     return;
   uint8_t *planes[] = {(uint8_t *)out};
@@ -402,7 +480,7 @@ static void convert(lf_audio *a, const AVFrame *f) {
       double first = start + skip / (double)RATE;
       if (first - expected > GAP_SECONDS && first - expected < MAX_GAP_SECONDS)
         silence(a, expected, first - expected);
-      stretch(a, out + 2 * skip, (size_t)n - skip, end);
+      stretch(a, out + a->channels * skip, (size_t)n - skip, end);
       a->in_end = end;
     }
   }
@@ -518,13 +596,13 @@ static void play(lf_audio *a) {
   }
   a->stalled_since = 0;
   double speed = atomic_load(&a->speed);
-  float *from = a->pending + 2 * a->pending_at;
+  float *from = a->pending + a->channels * a->pending_at;
   double gain = atomic_load(&a->muted) ? 0 : pow(atomic_load(&a->volume) / 100.0, 3);
-  for (size_t i = 0; i < 2 * n; i++)
+  for (size_t i = 0; i < a->channels * n; i++)
     from[i] = (float)fmax(-1, fmin(1, from[i] * gain));
   if (a->null_output) {
     a->null_end = fmax(a->null_end, now()) + n / (double)RATE;
-  } else if (pa_stream_write(a->stream, from, n * FRAME, NULL, 0, PA_SEEK_RELATIVE) < 0) {
+  } else if (pa_stream_write(a->stream, from, n * a->frame_bytes, NULL, 0, PA_SEEK_RELATIVE) < 0) {
     device_fail(a);
     return;
   }
@@ -616,6 +694,7 @@ lf_audio *lf_audio_open(lf_queue *in, lf_clock *clock, int null_output) {
   a->clock = clock;
   a->null_output = null_output;
   a->volume = 100;
+  set_layout(a, AV_CH_LAYOUT_STEREO);
   a->speed = 1;
   a->drained = -1;
   a->in_end = a->media_end = NAN;
@@ -638,6 +717,7 @@ void lf_audio_close(lf_audio *a) {
   pthread_join(a->thread, NULL);
   av_frame_free(&a->frame);
   av_frame_free(&a->filtered);
+  av_channel_layout_uninit(&a->layout);
   free(a->pending);
   free(a);
 }

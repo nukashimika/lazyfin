@@ -37,7 +37,7 @@ struct lf_engine {
   /* Fixed by lf_open. */
   char *url;
   struct lf_net *net;
-  int audio_only, want_audio;
+  int audio_only, want_audio, want_hardware;
   double start;
   lf_queue *vq, *aq;
   lf_clock *clock;
@@ -72,6 +72,7 @@ struct lf_engine {
 
   int has_video, has_audio; /* streams being decoded */
   int rotation;             /* quarter turns clockwise */
+  int hardware;             /* the latest picture was decoded by a device */
   unsigned read_all;        /* serial for which the input is exhausted */
   unsigned decoded_all;     /* serial for which the video decoder drained */
   int cut_short;            /* the input ended before the media did */

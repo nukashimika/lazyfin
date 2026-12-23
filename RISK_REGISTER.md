@@ -14,3 +14,4 @@
 | R10 | FFmpeg 9.1 sends our auth header to another origin after a 302 and for cross-origin HLS entries (reproduced by `audio`); blocks N41 | certain / high | engine must control sub-requests | graphics | open |
 | R11 | A missing `PULSE_SINK` still accepts writes, so sound can reach the real speakers | medium / medium | tests verify the sink exists; null output for tests | audio | open |
 | R12 | Engine case `play-hevc10` failed once under load (output cut), passed 28 reruns; cause unknown | unknown / medium | `qa` to reproduce under load before the engine becomes default | qa | open: not reproduced in 432 loaded runs; possible cause (in-place fixture rebuilds) fixed, unproven |
+| R13 | N21 FAIL: with a real sound server, native playback runs at about 0.6x after a pause, until a seek (`qa`, `test/engine/device.py`); mpv is unaffected | certain / high | blocks native as default | audio | open |

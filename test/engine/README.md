@@ -20,10 +20,13 @@ null sink), e2e (`test/e2e`, virtual display and null sink). Every new check is 
 
 With a `PULSE_SINK` that does not exist, and when the sink is removed mid-stream, `pa_simple` writes keep succeeding
 (observed, PipeWire 1.6.11): the sound goes to another sink, presumably the **default, audible** one. So a test that uses a real sound
-server must use `NullSink` from `test/e2e/av.py`, set `PULSE_PROP_OVERRIDE=application.name=lazyfin-test` (plain `PULSE_PROP` loses to the name given to
-`pa_simple_new`), start paused and
+server must use `NullSink` from `test/e2e/av.py`, set the environment of `NullSink.native_env()` (`PULSE_PROP_OVERRIDE`;
+plain `PULSE_PROP` loses to the name the engine gives), start paused and
 call `holds_player()` before unpausing, and end the player before unloading the sink. Anything else uses the
 engine's null output.
+
+    python3 -I test/engine/device.py            # playback speed on a real server, own null sink (not in run.py)
+    LAZYFIN_ENGINE=native python3 -I test/e2e/av.py lazyfin     # N21 through the app; AUDIO_SHIFT=0.3 must fail
 
 ## Cases
 

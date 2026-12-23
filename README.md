@@ -8,8 +8,8 @@ Needs GHC 9.10, Cabal, mpv built with the `kitty` video output, and Ghostty or k
 
 The native engine (in development, mpv still does playback) also needs, to build, a C compiler, `pkg-config` and the
 development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`),
-`libpulse` and `libass`; on Arch and Artix that is `ffmpeg libpulse libass pkgconf`. At run time it needs the same
-libraries and a PulseAudio server (or `pipewire-pulse`). Built against FFmpeg 9.1, libpulse 17.0 and libass 0.17.5;
+`libpulse`, `libass` and SDL2; on Arch and Artix that is `ffmpeg libpulse libass sdl2-compat pkgconf`. At run time it needs the same
+libraries and a PulseAudio server (or `pipewire-pulse`). Built against FFmpeg 9.1, libpulse 17.0, libass 0.17.5 and SDL2 2.32 (sdl2-compat);
 older versions are untried. The libraries are linked dynamically; a distributed binary must meet their licences
 (FFmpeg is LGPL or GPL depending on how it was built).
 

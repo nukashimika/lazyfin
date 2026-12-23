@@ -57,3 +57,9 @@ Ruling: stereo-only is a parity gap, to be closed before mpv removal.
 
 ### N41 accepted
 `qa`: PASS on 75f4e73 (certificate message asserted; fake servers only, no real Jellyfin server).
+
+### `qa`: N21 failed
+Slow playback after pause with a real sound server. At start the offset is -24 ms; other phases not measurable until fixed.
+
+### Incident: shared test rig
+`tui` ran `e2e down` after `up` was refused, stopping `qa`s control run (one phase lost, not needed again). Rule: only tear down a rig your own `up` started.
