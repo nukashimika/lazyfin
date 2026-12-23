@@ -37,9 +37,10 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N23 | As a user, I want playback to survive the sound device | audio | 3 | Review | No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays |
 | N24 | As a user with surround speakers, I want every channel on its own speaker | audio | 3p | Review | A 5.1 file on a 5.1 sink puts each channel on its speaker; stereo and AUX sinks get a downmix (`test/engine/multichannel.py`); required before N50 |
 | N25 | As a user whose sound arrives late, I want to set an audio delay | tui, audio | 2p | Review | Settings > Playback > Audio delay, positive delays the sound (as in mpv and VLC), -500 to 200 ms in 50 ms steps, saved, applies from the next playback, honoured by both engines with the same sign. Not seen on screen, not heard on a device |
-| N26 | As a user with no audio device, I want to be told | tui, audio | 3p | Review | Banner shown from the engine reporting no sound until it clears or playback ends. Known limits: no retry until the next playback; a dummy-only sound server and a native device lost mid-playback are not detected; nothing checked while idle; not shown in the `--window` window. Not seen on screen, not tried with a real missing device |
+| N26 | As a user with no audio device, I want to be told | tui, audio | 3p | Review | Banner shown from the engine reporting no sound until it clears or playback ends. Known limits: mpv does not reopen a device; on the native engine N27 retries and detects a lost device (dummy-only server unit-tested only); nothing checked while idle; not shown in the `--window` window. Not seen on screen, not tried with a real missing device |
 | N27 | As a user whose sound device goes away, I want sound to come back without restarting playback | audio | 5p | Doing | Both a device lost mid-playback and none at start are detected (N26 banner shown); when a default device is available again, sound resumes in the current playback, in sync, and the banner clears; playback never hangs meanwhile. Tested on private null sinks, never the real sound card |
 | N28 | As a user, I want the native sync offset to be right: native reads a steady ~40 ms earlier than mpv (suspect: `latencyOf` in `Playback.Audio` counts the device buffer; unproven, R16) | audio | 2p | Todo | Cause shown by measurement; native and mpv median offsets on the same rig and run agree within 20 ms, or the difference is explained and recorded; N21 limits still met |
+| N29 | Defect (N27): as a user who replugs my sound device quickly, I want the picture to keep moving | audio | 3p | Todo | qa, MSG-0092: sink removed and re-added 0.3 s later leaves no output stream; the banner clears, picture and position freeze about 5.7 s until the 5 s stall detection reopens (6 of 6; 3 of 6 with a 3 s gap; recovers each time). Cause unknown. Done when replug at 0.3 s and 3 s gaps never freezes the picture for more than 1 s, on private null sinks |
 
 ## Sprint 3: controls, state and TUI
 
@@ -96,14 +97,15 @@ N64 (SDL2 binding, plan `MIGRATION_PLAN.md`) is superseded by N65: window and so
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
 | N64 | As a developer, I want `--window` written against the Haskell `sdl2` library instead of our C, so that the project has no SDL code of its own in C | graphics | 5p | Done | Reviewer `qa`. `scripts/ci.sh` passes; on a virtual display: open, picture, resize, pause, seek, fullscreen and back, `q`, close button and SIGTERM work, with a stopped report sent; an unopenable display ends in `Failed`; no `SDL_` call, `SDL.h` or pkg-config `sdl2` remains in the repository's code |
-| N65 | As a developer, I want window and sound output on `sdl3-hs` | graphics, audio, devops | 8p | Doing | Reviewer `qa`. Window and sound through `vendor/sdl3-hs`; `scripts/ci.sh` passes; N36 window list rerun; sync check (N21) passes on SDL3, then `libpulse` leaves the build; no test can reach the real sound card |
+| N65 | As a developer, I want window and sound output on `sdl3-hs` | graphics, audio, devops | 8p | Review | Reviewer `qa`. Window and sound through `vendor/sdl3-hs`; `scripts/ci.sh` passes; N36 window list rerun; sync check (N21) passes on SDL3, then `libpulse` leaves the build; no test can reach the real sound card |
 
 **Evidence after the SDL3 move.** Committed in fb68edc; `qa` PASS with limits (MSG-0085): `ci.sh` 32/32 and 146/0,
 audio tests on private null sinks, window on a virtual display. Sync (N21) on SDL3: one run passed, one failed under
 load (MSG-0088), a quiet repeat (load 1.8) passed (R16); `qa`'s verdict is PASS (drift -42 to -46 ms over 20 minutes, the
-delayed control fails; null sink and virtual display), so N21 is Done. N65 stays Doing until the `libpulse` removal is
-committed. N27 is in progress, uncommitted (engine side present; `Playback.Native` part drafted, not
-built, MSG-0089). Nothing has been tried on real hardware or a real server.
+delayed control fails; null sink and virtual display), so N21 is Done. `libpulse` is out of the build
+and N27 is committed (0838f0b); `qa` passed the removal (`ci.sh` 32/32 and 155/0) but N27 is not Done (N29). N65 is in
+Review: not yet run on SDL3 are maximize then `f`, close during a stalled server, music with `--window`, and window
+subtitles. Nothing has been tried on real hardware or a real server.
 
 ## Scope rulings (Scrum Master)
 
@@ -178,8 +180,8 @@ None of this has been tried on real hardware or a real server.
 | 10 | Quit, then `LAZYFIN_ENGINE=native cabal run lazyfin -- --window`; play a film | A window of ours with picture, subtitles and right aspect |
 | 11 | In the window: `space`, left, right, `f`, maximize then `f`, resize, `q`; play again and close it | Pause and seek work (up and down do nothing yet); picture follows the size; closing stops and saves the position. Other keys work only in the terminal |
 | 12 | With `--window`, play music | No window |
-| 13 | Unplug or switch off the output device during a film, wait 10 s, plug it back (**N27, not built yet: run once it is**) | Picture goes on; banner appears; sound returns in sync and the banner goes |
-| 14 | Start a film with no output device, then connect one (**N27, as above**) | Banner; then sound without restarting playback |
+| 13 | Unplug or switch off the output device during a film, wait 10 s, plug it back (replugging within a few seconds may freeze the picture about 6 s, N29) | Picture goes on; banner appears; sound returns in sync and the banner goes |
+| 14 | Start a film with no output device, then connect one (native engine only) | Banner; then sound without restarting playback |
 | 15 | Play a 4K or 10-bit HEVC film for a few minutes | Smooth, sound stays in step (N55 is not built, so this may fail) |
 | 16 | With surround speakers, play a 5.1 film | Voices from the centre, rear effects from the rears |
 | 17 | During a film in the terminal, press `q` (back to the library), then `q` again | The app quits, the terminal is normal, the server shows the position |
