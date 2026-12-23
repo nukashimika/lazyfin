@@ -240,6 +240,10 @@ those are not carried over.
 | `test/e2e/e2e.sh:51`, `av.py:84-134`, `tracks.py:52`, `chapters.py:28` | `MPV_ARGS` (looping, silent or capture sink) needs a test-only equivalent |
 | `README.md:3-11, 29-34, 47` | N63 |
 
+- [ ] **N70** As a user, I can customise Lazyfin in a file I write myself · **Todo** · proposed
+  - Customisation only, such as themes and translations; everyday choices stay on the Settings screen
+  - Without the file, nothing changes
+
 ## Hardware checklist (stakeholder)
 
 Real speakers, screen and Jellyfin server. In the project directory, run `LAZYFIN_ENGINE=native cabal run lazyfin`
