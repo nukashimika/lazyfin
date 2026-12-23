@@ -57,8 +57,9 @@ common shared
 library
   import:         shared
   hs-source-dirs: src
-  build-depends:  sdl3
+  build-depends:  sdl3, hslua-core >=2.3 && <2.4
   exposed-modules:
+    Plugin
     Core.Queue
     Core.Session
     Core.Types
@@ -149,13 +150,14 @@ test-suite spec
     GraphicsSpec
     JellyfinSpec
     NativeSpec
+    PluginSpec
     PlaybackSpec
     QueueSpec
     SessionSpec
     UIDrawSpec
     UIFixtures
     UIModelSpec
-  build-tool-depends: hspec-discover:hspec-discover
+  build-tool-depends: hspec-discover:hspec-discover, lazyfin:lazyfin
   ghc-options:    -threaded
   build-depends:  lazyfin, hspec, QuickCheck
   if flag(sanitize)

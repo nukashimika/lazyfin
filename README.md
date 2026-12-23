@@ -98,3 +98,7 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 - Frames are at most 1280 pixels wide (480 over SSH); larger windows scale them up.
 - `kill -9` or a crash sends Jellyfin no final "stopped" report.
 - The chapter list shows only chapters the server reports; the chapter keys also follow the file's own.
+## Plugins
+
+Experimental Lua plugins: see [docs/PLUGINS.md](docs/PLUGINS.md). Lua and `hslua` are MIT-licensed.
+
