@@ -209,7 +209,7 @@ data Incoming
 
 -- | What a plugin asks the viewer.
 data Ask
-  = AskList Text [(Text, Text)] [(Char, Text)] -- ^ title, rows with detail, extra keys
+  = AskList Text [(Text, Text, Maybe ItemId)] [(Char, Text)] -- ^ title; rows with detail and poster; extra keys
   | AskText Text Bool -- ^ label; True masks what is typed
   deriving stock (Eq, Show)
 

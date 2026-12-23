@@ -54,7 +54,7 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.player.next()`, `previous()` | Steps through the queue |
 | `lazyfin.queue.add(id)`, `play_next(id)`, `list()` | Queues an item; `list()` gives `items` and `current` (counted from 1) |
 | `lazyfin.command(name, fn, key)` | Something you start: listed under the plugin in Settings, and, with a key Lazyfin does not use, on that key and in `?` |
-| `lazyfin.list(title, {items, show, open, actions})` | A list; `actions = { d = {"Remove", fn} }` adds a key |
+| `lazyfin.list(title, {items, show, open, actions})` | A list, narrowed with `/`; `actions = { d = {"Remove", fn} }` adds a key. A row from `show` may have `detail` and `poster` (an item id), shown beside the list on terminals with graphics |
 | `lazyfin.prompt(label, fn, {secret = true})`, `confirm(question, fn)` | A line of text; yes or no |
 | `lazyfin.theme(name, colours)` | Offers a theme in Settings (see below) |
 | `lazyfin.now()` | Seconds since 1970 |
@@ -130,7 +130,7 @@ cannot be written this way.
 - [ ] Change data before it is used (`filter`), starting with subtitle lines
 - [x] The current time
 - [x] Storage per plugin
-- [x] Lists and prompts
+- [x] Lists with search and posters, and prompts (no progress bars yet)
 - [ ] Search in plugin lists (`/`)
 - [ ] Poster of the highlighted row in plugin lists
 - [x] Keys and commands, shown in `?`

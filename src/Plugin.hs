@@ -22,7 +22,7 @@ import Data.Aeson.Types (Pair, Parser, parseEither, parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as B8
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isControl, isHexDigit, isAsciiLower, isAsciiUpper, isDigit)
+import Data.Char (isAsciiLower, isAsciiUpper, isControl, isDigit, isHexDigit)
 import Data.Foldable (for_)
 import Data.IORef
 import Data.List (nubBy, sort, sortOn)
@@ -138,9 +138,15 @@ tellPlugin host plugin event fields = do
 -- | A list or a prompt, as the prelude words it.
 asked' :: Value -> Parser (Int, Ask)
 asked' = withObject "ui" $ \o ->
-  (,) <$> o .: "list" <*> (AskList <$> o .: "title" <*> o .: "rows" <*> (keyed <$> o .:? "keys" .!= []))
+  (,) <$> o .: "list" <*> (AskList <$> o .: "title" <*> (map line <$> o .: "rows") <*> (keyed <$> o .:? "keys" .!= []))
     <|> (,) <$> o .: "prompt" <*> (AskText <$> o .: "label" <*> o .:? "secret" .!= False)
   where
+    line = \case
+      [label] -> (label, "", Nothing)
+      label : extra : more -> (label, extra, listToMaybe [ItemId i | i <- more, plain i])
+      [] -> ("", "", Nothing)
+    -- It becomes part of a request's path.
+    plain i = not (T.null i) && T.all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c || c == '-') i
     keyed named = [(k, label) | (key, label) <- named, Just (k, "") <- [T.uncons key]]
 
 eventMessage :: Text -> [Pair] -> Value
@@ -887,7 +893,7 @@ prelude =
   \    local row = item\n\
   \    if l.spec.show then row = l.spec.show(item) end\n\
   \    if type(row) ~= 'table' then row = { title = row } end\n\
-  \    rows[i] = { tostring(row.title), tostring(row.detail or '') }\n\
+  \    rows[i] = { tostring(row.title), tostring(row.detail or ''), row.poster and tostring(row.poster) }\n\
   \  end\n\
   \  if #rows == 0 then return lazyfin.notify(l.title .. ': nothing there') end\n\
   \  for key, action in pairs(l.spec.actions or {}) do keys[#keys + 1] = { key, action[1] } end\n\

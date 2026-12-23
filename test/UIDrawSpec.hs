@@ -17,7 +17,7 @@ import Core.Types
 import Terminal.Graphics (Rect (..))
 import UI.Content (panelOverflow)
 import UI.Draw
-import UI.Layout (layout, videoRect)
+import UI.Layout (layout, posterSlots, videoRect)
 import UI.Model
 import UI.State
 import UI.Theme
@@ -60,6 +60,21 @@ spec = do
     let rows = settingRows allowed Nothing [PluginInfo "scrobble" PluginFailed [] []]
         screen' = render (120, 35) (showing rows){dest = DSettings}
     mapM_ (screen' `shouldContain`) ["Plugins", "scrobble            Failed", "Reload"]
+
+  it "narrows a list and still knows which row is which" $ do
+    let line name = (Entry name "" Nothing (pure ()), Just (ItemId name))
+        found = map line ["Alpha", "Beta", "Alphabet"]
+        full = Menu "History" (map fst found) 0 [] (Just (Find found "" True))
+        narrowed = (narrowMenu "alp" full){mCursor = 1}
+    highlighted narrowed `shouldBe` Just (2, Just (ItemId "Alphabet"))
+    highlighted (narrowMenu "zzz" full) `shouldBe` Nothing
+    let screen' = render (120, 35) (showing []){menu = Just narrowed}
+    mapM_ (screen' `shouldContain`) ["/ alp", "Alphabet"]
+    screen' `shouldNotContain` "Beta"
+    -- With real graphics the highlighted row's poster is asked for, and only then.
+    let seen = (showing []){menu = Just narrowed, richColor = True, cellPx = Just (10, 20), termSize = (120, 35)}
+    posterSlots seen `shouldBe` [(ItemId "Alphabet", 14, 20)]
+    posterSlots seen{cellPx = Nothing} `shouldBe` []
 
   it "keeps the sidebar at every size" $
     mapM_ (\size -> mapM_ (render size st `shouldContain`) ["Home", "Movies", "Settings"]) sizes
@@ -106,7 +121,7 @@ spec = do
     keys forbidden `shouldNotContain` "record"
 
   it "shows a choice menu with its current value" $ do
-    let m = Menu "Sort" [Entry "Name" "" (Just True) (pure ()), Entry "Rating" "" (Just False) (pure ())] 0 []
+    let m = Menu "Sort" [Entry "Name" "" (Just True) (pure ()), Entry "Rating" "" (Just False) (pure ())] 0 [] Nothing
     let screen' = render (100, 20) st{menu = Just m}
     screen' `shouldContain` "● Name"
     screen' `shouldContain` "○ Rating"

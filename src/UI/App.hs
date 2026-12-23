@@ -211,17 +211,28 @@ promptKey p = \case
 
 menuKey :: Menu -> V.Key -> M ()
 menuKey m = \case
-  k | k `elem` [V.KChar 'j', V.KDown] -> at (mCursor m + 1)
+  -- Typing narrows the list; leaving the field keeps what was typed.
+  k | Just s <- mSearch m, sTyping s -> case k of
+        V.KEsc -> set (narrowMenu "" m){mSearch = (\x -> x{sQuery = "", sTyping = False}) <$> mSearch m}
+        _ | k `elem` [V.KEnter, V.KDown, V.KChar '\t'] -> set m{mSearch = Just s{sTyping = False}}
+        V.KUp -> at (mCursor m - 1)
+        V.KBS -> set (narrowMenu (T.dropEnd 1 (sQuery s)) m)
+        V.KChar c -> set (narrowMenu (T.snoc (sQuery s) c) m)
+        _ -> pure ()
+    | V.KChar '/' <- k, Just s <- mSearch m -> set m{mSearch = Just s{sTyping = True}}
+    | V.KEsc <- k, Just s <- mSearch m, sQuery s /= "" -> set (narrowMenu "" m)
+    | k `elem` [V.KChar 'j', V.KDown] -> at (mCursor m + 1)
     | k `elem` [V.KChar 'k', V.KUp] -> at (mCursor m - 1)
     | k `elem` [V.KChar 'g', V.KHome] -> at 0
     | k `elem` [V.KChar 'G', V.KEnd] -> at maxBound
     | k `elem` [V.KEnter, V.KChar 'l', V.KRight, V.KChar ' '], e : _ <- drop (mCursor m) (mEntries m) -> close >> eRun e
     | k `elem` [V.KEsc, V.KChar 'h', V.KLeft, V.KChar 'q', V.KBS] -> close
-  V.KChar c | (run : _) <- [r | (key, _, r) <- mKeys m, key == c] -> close >> run (mCursor m)
+  V.KChar c | (run : _) <- [r | (key, _, r) <- mKeys m, key == c], Just (row, _) <- highlighted m -> close >> run row
   _ -> pure ()
   where
     close = modify $ \st -> st{menu = Nothing}
-    at n = modify $ \st -> st{menu = Just m{mCursor = max 0 (min n (length (mEntries m) - 1))}}
+    set new = modify $ \st -> st{menu = Just new}
+    at n = set m{mCursor = max 0 (min n (length (mEntries m) - 1))}
 
 helpKey :: Int -> V.Key -> M ()
 helpKey at = \case

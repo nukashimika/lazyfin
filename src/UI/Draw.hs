@@ -6,7 +6,7 @@ import Brick
 import Brick.Widgets.Center (hCenter)
 import Brick.Widgets.Edit (renderEditor)
 import Data.List (elemIndex)
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -151,7 +151,8 @@ cinemaView st p = vBox (banner st <> (fill ' ' : under))
         let rows = menuRows st m
             from = max 0 (min (length (mEntries m) - rows) (mCursor m - rows `div` 2))
          in padLeftRight 1 (withAttr strong (txt (mTitle m)))
-              : map entry (take rows (drop from (zip [0 ..] (mEntries m))))
+              : map (padLeftRight 1) (searchLine st m (w - 2))
+              <> map entry (take rows (drop from (zip [0 ..] (mEntries m))))
               <> [padLeftRight 1 (keyHints lk (w - 2) [("enter", "Choose"), ("esc", "Close")])]
       Nothing
         | bare st -> [padLeftRight 1 below | isJust (notice st)]
@@ -164,7 +165,7 @@ cinemaView st p = vBox (banner st <> (fill ' ' : under))
             Just False -> gOff (g lk)
             Nothing -> " "
           line = padLeftRight 1 (rowLine lk (w - 4) (if here then Selected else Unselected) state mempty (eLabel e) (eDetail e))
-       in if here then showCursor MenuCursor (Location (0, 0)) line else line
+       in if here && maybe True (not . sTyping) (mSearch m') then showCursor MenuCursor (Location (0, 0)) line else line
     below = case notice st of
       Just (Problem t) -> withAttr bad (txt (fit lk (w - 2) (tidy lk ("! " <> t))))
       Just (Info t) -> txt (fit lk (w - 2) (tidy lk t))
@@ -203,7 +204,11 @@ keyBar st = Widget Greedy Fixed $ do
 -- | The few keys that act on what has focus.
 hints :: St -> [(Text, Text)]
 hints st
-  | Just m <- menu st = [("enter", "Choose")] <> [(T.singleton k, clean what) | (k, what, _) <- mKeys m] <> [("esc", "Close")]
+  | Just m <- menu st = case mSearch m of
+      Just s | sTyping s -> [("enter", "Done"), ("esc", "Clear")]
+      found ->
+        [("enter", "Choose")] <> [("/", "Search") | isJust found] <> [(T.singleton k, clean what) | (k, what, _) <- mKeys m]
+          <> [("esc", maybe "Close" (\s -> if sQuery s == "" then "Close" else "Clear") found)]
   | otherwise = take 6 $ watch <> case focus st of
       FSearch -> [("enter", "Results"), ("esc", "Back")]
       FSide -> [("/", "Search")]
@@ -238,12 +243,23 @@ hints st
       _ -> []
 
 menuDialog :: St -> Menu -> Widget Name
-menuDialog st m = dialog lk (mTitle m) width (map one shownLines)
+menuDialog st m = dialog lk (mTitle m) width body
   where
     lk = look st
     (w, h) = termSize st
-    width = min 48 (w - 4)
-    height = max 1 (min (length (mEntries m)) (h - 6))
+    art = menuArt st
+    beside = maybe 0 ((+ 2) . fst) art
+    width = min (48 + beside) (w - 4)
+    inner = width - 2 - beside
+    listed = searchLine st m inner <> map one shownLines
+    body = case art of
+      Nothing -> listed
+      Just (aw, ah) ->
+        let picture = case highlighted m of
+              Just (_, Just i) -> artOr st aw ah i (maybe "" eLabel (listToMaybe (drop (mCursor m) (mEntries m))))
+              _ -> txt " "
+         in [hBox [hLimit aw (vLimit ah (padBottom Max (padRight Max picture))), txt "  ", vBox (map (padRight Max) listed)]]
+    height = max 1 (min (length (mEntries m)) (h - 6 - length (searchLine st m inner)))
     from = max 0 (min (length (mEntries m) - height) (mCursor m - height `div` 2))
     shownLines = take height (drop from (zip [0 ..] (mEntries m)))
     one (i, e) =
@@ -252,8 +268,19 @@ menuDialog st m = dialog lk (mTitle m) width (map one shownLines)
             Just True -> gOn (g lk)
             Just False -> gOff (g lk)
             Nothing -> " "
-          line = rowLine lk (width - 2) (if here then Selected else Unselected) state mempty (eLabel e) (eDetail e)
-       in if here then showCursor MenuCursor (Location (0, 0)) line else line
+          line = rowLine lk inner (if here then Selected else Unselected) state mempty (eLabel e) (eDetail e)
+       in if here && maybe True (not . sTyping) (mSearch m) then showCursor MenuCursor (Location (0, 0)) line else line
+
+-- | What a list is narrowed by, while it is.
+searchLine :: St -> Menu -> Int -> [Widget Name]
+searchLine st m width = case mSearch m of
+  Just (Find _ query typing) | typing || query /= "" ->
+    let shown = fit lk (width - 3) ("/ " <> query)
+        line = withAttr (if typing then fieldOn else field) (txt shown)
+     in [if typing then showCursor MenuCursor (Location (textWidth shown, 0)) line else line]
+  _ -> []
+  where
+    lk = look st
 
 promptDialog :: St -> Prompt -> Widget Name
 promptDialog st p =

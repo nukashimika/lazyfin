@@ -350,7 +350,7 @@ spec = describe "plugins" $ do
           \lazyfin.command('History', function()\n\
           \  lazyfin.list('History', {\n\
           \    items = function() return rows end,\n\
-          \    show = function(x) return { title = x, detail = '!' } end,\n\
+          \    show = function(x) return { title = x, detail = '!', poster = x == 'one' and 'abc1' or '../x' } end,\n\
           \    open = function(x) lazyfin.prompt('Note for ' .. x, function(t) lazyfin.notify(x .. ': ' .. t) end) end,\n\
           \    actions = { d = { 'Remove', function(x) table.remove(rows, 1) end } },\n\
           \  })\n\
@@ -367,9 +367,9 @@ spec = describe "plugins" $ do
         map pluginCommands <$> listPlugins hooks >>= (`shouldBe` [["History"]])
         runCommand hooks "a" "History"
         IncomingAsk "a" ident (AskList _ rows keys) <- next
-        (rows, keys) `shouldBe` ([("one", "!"), ("two", "!")], [('d', "Remove")])
+        (rows, keys) `shouldBe` ([("one", "!", Just (ItemId "abc1")), ("two", "!", Nothing)], [('d', "Remove")])
         chose hooks "a" ident 0 (Just 'd')
-        next >>= (`shouldBe` IncomingAsk "a" ident (AskList "History" [("two", "!")] [('d', "Remove")]))
+        next >>= (`shouldBe` IncomingAsk "a" ident (AskList "History" [("two", "!", Nothing)] [('d', "Remove")]))
         chose hooks "a" ident 0 Nothing
         IncomingAsk "a" number (AskText "Note for two" False) <- next
         typed hooks "a" number "good"

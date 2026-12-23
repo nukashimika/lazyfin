@@ -1,6 +1,6 @@
 -- | Screen geometry, shared by drawing, scrolling and poster loading so they cannot disagree.
 module UI.Layout
-  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, bannerRows, gridFor, offsetFor, posterSlots, posterAhead, hasArt
+  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, bannerRows, gridFor, offsetFor, posterSlots, posterAhead, hasArt, menuArt
   ) where
 
 import Data.Maybe (isJust, isNothing)
@@ -40,7 +40,7 @@ videoRect st
   where
     (w, h) = termSize st
     below = case menu st of
-      Just m -> menuRows st m + 2
+      Just m -> menuRows st m + 2 + length [() | Just s <- [mSearch m], sTyping s || sQuery s /= ""]
       Nothing
         | not (bare st) -> 2
         | isJust (notice st) -> 1
@@ -154,13 +154,25 @@ offsetFor st v = case gridFor st v of
   where
     n = Seq.length (vRows v)
 
+-- | The size of the poster beside a list, when one of its rows has one and it
+-- can be a real image.
+menuArt :: St -> Maybe (Int, Int)
+menuArt st
+  | Just s <- mSearch =<< menu st
+  , any (isJust . snd) (sAll s)
+  , hasArt st, isJust (cellPx st), not (cinema st)
+  , fst (termSize st) >= 70, snd (termSize st) >= 16 =
+      Just (14, 10)
+  | otherwise = Nothing
+
 -- | Posters now on screen, as (item, pixel width, pixel height).
 posterSlots :: St -> [(ItemId, Int, Int)]
 posterSlots st
   | not (hasArt st) = []
-  | otherwise = detail <> tiles
+  | otherwise = listed <> detail <> tiles
   where
     l = layout st
+    listed = [(i, w, h * 2) | Just (w, h) <- [menuArt st], Just (_, Just i) <- [menu st >>= highlighted]]
     detail = case (lArt l, shownItem st) of
       (Just (w, h), Just i) -> [(itemId i, w, h * 2)]
       _ -> []

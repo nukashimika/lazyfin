@@ -11,6 +11,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import Data.Text (Text)
+import qualified Data.Text as T
 import Data.Time (TimeZone, utc)
 
 import Core.Queue (Queue)
@@ -81,6 +82,7 @@ data Menu = Menu
   , mEntries :: [Entry]
   , mCursor :: Int
   , mKeys :: [(Char, Text, Int -> M ())] -- ^ keys of its own, given the row
+  , mSearch :: Maybe Find -- ^ for lists that can be narrowed
   }
 
 data Entry = Entry
@@ -89,6 +91,34 @@ data Entry = Entry
   , eChecked :: Maybe Bool
   , eRun :: M () -- ^ the menu is closed first
   }
+
+data Find = Find
+  { sAll :: [(Entry, Maybe ItemId)] -- ^ every row, with its poster
+  , sQuery :: Text
+  , sTyping :: Bool
+  }
+
+-- | The rows a query leaves, each with its place among all of them.
+matching :: Text -> [(Entry, a)] -> [(Int, (Entry, a))]
+matching query rows = [row | row@(_, (e, _)) <- zip [0 ..] rows, has (eLabel e) || has (eDetail e)]
+  where
+    has = T.isInfixOf (T.toCaseFold query) . T.toCaseFold
+
+-- | Show only what matches, from the top.
+narrowMenu :: Text -> Menu -> Menu
+narrowMenu query m = case mSearch m of
+  Just s -> m{mEntries = [e | (_, (e, _)) <- matching query (sAll s)], mCursor = 0, mSearch = Just s{sQuery = query}}
+  Nothing -> m
+
+-- | The highlighted row's place among all of them, and its poster.
+highlighted :: Menu -> Maybe (Int, Maybe ItemId)
+highlighted m = case drop (mCursor m) rows of
+  row : _ -> Just row
+  [] -> Nothing
+  where
+    rows = case mSearch m of
+      Just s -> [(n, art) | (n, (_, art)) <- matching (sQuery s) (sAll s)]
+      Nothing -> [(n, Nothing) | (n, _) <- zip [0 ..] (mEntries m)]
 
 -- | One line of text input.
 data Prompt = Prompt

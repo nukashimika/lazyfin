@@ -25,7 +25,7 @@ openMenu title entries = openMenuAt (fromMaybe 0 (findIndex ((== Just True) . eC
 openMenuAt :: Int -> Text -> [Entry] -> M ()
 openMenuAt at title entries
   | null entries = info ("No " <> T.toLower title <> " available")
-  | otherwise = modify $ \st -> st{menu = Just (Menu title entries (max 0 (min at (length entries - 1))) [])}
+  | otherwise = modify $ \st -> st{menu = Just (Menu title entries (max 0 (min at (length entries - 1))) [] Nothing)}
 
 entry :: Text -> M () -> Entry
 entry label = Entry label "" Nothing

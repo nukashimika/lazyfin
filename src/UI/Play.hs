@@ -269,8 +269,9 @@ incoming env = \case
     modify $ \st -> st{prompt = Just (Prompt (clean label) (editorText PromptField (Just 1) "") (liftIO . typed (plugins env) plugin ident) masked)}
   IncomingAsk plugin ident (AskList title rows keys) -> do
     let pick at key = liftIO (chose (plugins env) plugin ident at key)
-        entries = [Entry (clean label) (clean extra) Nothing (pick at Nothing) | (at, (label, extra)) <- zip [0 ..] rows]
-    modify $ \st -> st{menu = Just (Menu (clean title) entries 0 [(k, label, \at -> pick at (Just k)) | (k, label) <- keys])}
+        found = [(Entry (clean label) (clean extra) Nothing (pick at Nothing), art) | (at, (label, extra, art)) <- zip [0 ..] rows]
+        bound = [(k, label, \at -> pick at (Just k)) | (k, label) <- keys]
+    modify $ \st -> st{menu = Just (Menu (clean title) (map fst found) 0 bound (Just (Find found "" False)))}
 
 startListening :: Env -> M ()
 startListening env = do

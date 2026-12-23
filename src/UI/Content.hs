@@ -1,5 +1,5 @@
 -- | What the content region and the detail panel show.
-module UI.Content (content, detailPanel, detailStrip, panelOverflow) where
+module UI.Content (content, detailPanel, detailStrip, panelOverflow, artOr) where
 
 import Brick
 import Control.Monad (mfilter)
@@ -48,7 +48,7 @@ content st l v = heading st l v : txt " " : body
 -- | Art in a fixed column, the rest beside it.
 beside :: St -> Layout -> Item -> Widget Name -> (Int, Widget Name)
 beside st l i column = case lArt l of
-  Just (w, h) -> (textW, hBox [hLimit w (artOr st w h i), txt " ", hLimit textW column])
+  Just (w, h) -> (textW, hBox [hLimit w (artOr st w h (itemId i) (itemName i)), txt " ", hLimit textW column])
   Nothing -> (textW, hLimit textW column)
   where
     textW = columnWidth l
@@ -102,12 +102,12 @@ nowPage st l v p = vBox (top : queued)
             Q.RepeatAll -> "Repeat all"
        in hBox [withAttr strong (txt title), txt (T.replicate (max 1 (wide - textWidth title - textWidth repeating - 1)) " "), withAttr dim (label lk repeating)]
 
-artOr :: St -> Int -> Int -> Item -> Widget Name
-artOr st w h i
-  | Just ident <- Map.lookup (itemId i, w, h * 2) (artIds st) = imageCells w h ident
-  | otherwise = case Map.lookup (itemId i, w, h * 2) (posters st) of
+artOr :: St -> Int -> Int -> ItemId -> Text -> Widget Name
+artOr st w h i name
+  | Just ident <- Map.lookup (i, w, h * 2) (artIds st) = imageCells w h ident
+  | otherwise = case Map.lookup (i, w, h * 2) (posters st) of
     Just (Fetched (Just p)) -> artImage w (min h (max 1 (posterHeight p `div` 2))) p
-    _ -> placeholder (look st) w h (itemName i)
+    _ -> placeholder (look st) w h name
 
 aboutLines :: St -> Int -> Item -> [Widget Name]
 aboutLines st width i = top <> [txt " " | not (null overview)] <> overview
@@ -444,7 +444,7 @@ itemLines st l i = txt " " : art <> title <> drop (panelAt st) rest
     lk = look st
     width = lPanel l
     art = case lArt l of
-      Just (w, h) -> [padLeft (Pad (max 0 ((width - w) `div` 2))) (hLimit w (artOr st w h i)), txt " "]
+      Just (w, h) -> [padLeft (Pad (max 0 ((width - w) `div` 2))) (hLimit w (artOr st w h (itemId i) (itemName i))), txt " "]
       Nothing -> []
     named = heading' lk width i
     title
@@ -504,7 +504,7 @@ detailStrip st l = vBox [withAttr rule (txt (T.replicate width (gTodo' lk))), bo
         let (artW, pic) = case lArt l of
               Just (w, h) ->
                 ( w + 2
-                , [ hLimit w (artOr st w h i), txt "  "]
+                , [ hLimit w (artOr st w h (itemId i) (itemName i)), txt "  "]
                 )
               Nothing -> (0, [])
             textW = width - artW
