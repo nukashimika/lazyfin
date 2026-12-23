@@ -5,6 +5,7 @@ import Control.Concurrent.Async (async, wait)
 import Control.Concurrent.Chan
 import Control.Monad (void)
 import Data.IORef
+import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
 
 import Core.Types
@@ -26,15 +27,27 @@ playItemEvery heartbeat backend start item options notify =
       queue <- newChan
       sent <- newIORef Nothing -- last reported status
       latest <- newIORef Nothing
+      over <- newIORef False
       let send state status = do
             writeIORef sent (Just status)
             writeChan queue (Just (state, status))
-          drain =
+          -- @slow@: the last report took over a second.
+          drain slow =
             timeout heartbeat (readChan queue) >>= \case
-              Nothing -> readIORef latest >>= mapM_ (report ReportProgress) >> drain
+              Nothing -> readIORef latest >>= traverse (timed ReportProgress) >>= drain . (== Just True)
               Just Nothing -> pure ()
-              Just (Just (state, status)) -> report state status >> drain
-      worker <- async drain
+              Just (Just (state, status)) -> do
+                -- The final report supersedes queued progress, which a slow
+                -- server would otherwise make it wait behind.
+                ended <- readIORef over
+                if ended && slow && state == ReportProgress
+                  then drain slow
+                  else timed state status >>= drain
+          timed state status = do
+            before <- getMonotonicTime
+            _ <- report state status
+            (> before + 1) <$> getMonotonicTime
+      worker <- async (drain False)
       player <- start request $ \event -> do
         case event of
           Status now -> do
@@ -46,6 +59,7 @@ playItemEvery heartbeat backend start item options notify =
               _ -> pure ()
           AudioMissing _ -> pure ()
           Ended _ -> do
+            writeIORef over True
             readIORef latest >>= \case
               Just final -> send ReportStopped final
               Nothing -> send ReportFailed (PlayerStatus (playStart request) Nothing False [] 1 100 Nothing)

@@ -218,6 +218,8 @@ spec = describe "Jellyfin" $ do
     reveal (playAuthHeader request) `shouldBe` "Authorization: MediaBrowser Token=\"fixture-token\""
     show request `shouldNotContain` "fixture-token"
     report ReportStarted (status 600 [track AudioTrack 2])
+    report ReportProgress (status 700 [track AudioTrack 2]){statusPaused = True}
+    report ReportStopped (status 800 [])
     Right (restart, failing) <- preparePlayback reopened episode{itemPosition = 0} defaultOptions
     playStart restart `shouldBe` 0
     failing ReportFailed (status 0 [])
@@ -252,7 +254,12 @@ spec = describe "Jellyfin" $ do
     let bodyOf path = [eitherDecodeStrict (BC.pack (afterHeaders r)) :: Either String Value | r <- requests, path `isInfixOf` r]
         afterHeaders r = case BC.breakSubstring "\r\n\r\n" (BC.pack r) of (_, b) -> BC.unpack (BC.drop 4 b)
     [field "AudioStreamIndex" b | Right b <- bodyOf "POST /Sessions/Playing HTTP"] `shouldBe` [Just (Number 2)]
-    [field "Failed" b | Right b <- bodyOf "/Sessions/Playing/Stopped"] `shouldBe` [Just (Bool True)]
+    let progress name = [field name b | Right b <- bodyOf "POST /Sessions/Playing/Progress HTTP"]
+    map progress ["PositionTicks", "IsPaused", "AudioStreamIndex"]
+      `shouldBe` [[Just (Number 7000000000)], [Just (Bool True)], [Just (Number 2)]]
+    let stopped name = [field name b | Right b <- bodyOf "/Sessions/Playing/Stopped"]
+    stopped "Failed" `shouldBe` [Just (Bool False), Just (Bool True)]
+    stopped "PositionTicks" `shouldBe` [Just (Number 8000000000), Just (Number 0)]
 
   it "signs in with Quick Connect" $ withStub $ \server seen dir -> do
     backend <- jellyfinBackend dir
