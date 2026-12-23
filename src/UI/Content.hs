@@ -287,7 +287,7 @@ setting st width emphasis s = rowLine lk width emphasis " " mempty (padTo lk 20 
       SSpeed -> ("Speed", speedText (prefSpeed p))
       SAudioDelay -> ("Audio delay", delayText (prefAudioDelay p))
       SBitrate -> ("Max bitrate", bitrateName (prefMaxBitrate p))
-      STheme -> ("Theme", themeNames !! (prefTheme p `mod` length themeNames))
+      STheme -> ("Theme", maybe (themeNames !! (prefTheme p `mod` length themeNames)) (clean . themeName) (chosenTheme st))
       SAscii -> ("ASCII only", onOff (prefAsciiOnly p))
       SReloadPlugins -> ("Reload", "")
       SSignOut -> ("Sign out", "")

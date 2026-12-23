@@ -1,6 +1,6 @@
 -- | Colour themes and glyph sets. Attributes name meanings, not looks; no state is carried by colour alone.
 module UI.Theme
-  ( themeNames, themeMap
+  ( themeNames, themeMap, pluginThemeMap
   , accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface
   , Glyphs (..), glyphs
   ) where
@@ -8,7 +8,11 @@ module UI.Theme
 import Brick (AttrMap, AttrName, attrMap, attrName)
 import Brick.Widgets.Edit (editAttr, editFocusedAttr)
 import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Word (Word8)
 import qualified Graphics.Vty as V
+
+import Core.Types (Paint (..), PluginTheme (..))
 
 accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface :: AttrName
 accent = attrName "accent" -- keys, progress, active destination
@@ -99,23 +103,47 @@ themeMap noColor rich n
             , (editAttr, V.withStyle (both white V.black) V.underline)
             , (editFocusedAttr, V.withStyle (both white V.black) V.underline)
             ]
-    mono =
-      attrMap
-        V.defAttr
-        [ (accent, on V.bold)
-        , (dim, on V.dim)
-        , (strong, on V.bold)
-        , (bad, on V.bold)
-        , (alarm, bold (on V.reverseVideo))
-        , (rule, on V.dim)
-        , (sel, bold (on V.reverseVideo))
-        , (held, on V.bold)
-        , (field, on V.underline)
-        , (fieldOn, on V.underline)
-        , (keycap, on V.bold)
-        , (editAttr, on V.underline)
-        , (editFocusedAttr, on V.underline)
-        ]
+    mono = attrMap V.defAttr monoStyles
+
+-- | Attributes that need no colour.
+monoStyles :: [(AttrName, V.Attr)]
+monoStyles =
+  [ (accent, on V.bold)
+  , (dim, on V.dim)
+  , (strong, on V.bold)
+  , (bad, on V.bold)
+  , (alarm, bold (on V.reverseVideo))
+  , (rule, on V.dim)
+  , (sel, bold (on V.reverseVideo))
+  , (held, on V.bold)
+  , (field, on V.underline)
+  , (fieldOn, on V.underline)
+  , (keycap, on V.bold)
+  , (editAttr, on V.underline)
+  , (editFocusedAttr, on V.underline)
+  ]
+  where
+    on = V.withStyle V.defAttr
+    bold a = a `V.withStyle` V.bold
+
+{- | A plugin's colours. @text@ is everything's ground; what a theme leaves out
+looks as in Mono, so that the cursor can always be seen.
+-}
+pluginThemeMap :: PluginTheme -> AttrMap
+pluginThemeMap theme = attrMap (maybe V.defAttr paint (lookup "text" paints)) (monoStyles ++ concatMap named paints)
+  where
+    paints = themePaints theme
+    named (role, p) = case role of
+      "text" -> []
+      -- The editor draws with its own names.
+      "field" -> [(field, paint p), (editAttr, paint p)]
+      "fieldOn" -> [(fieldOn, paint p), (editFocusedAttr, paint p)]
+      _ -> [(attrName (T.unpack role), paint p)]
+    paint (Paint fg bg b u) =
+      let colour set = maybe id (\(r, g, bl) a -> set a (V.linearColor (int r) (int g) (int bl)))
+          styled on style a = if on then a `V.withStyle` style else a
+       in styled b V.bold . styled u V.underline . colour V.withForeColor fg . colour V.withBackColor bg $ V.defAttr
+    int = fromIntegral :: Word8 -> Int
 
 data Glyphs = Glyphs
   { gCursor, gWatched, gQuarter, gHalf, gMost, gFavorite, gPlaying, gPaused, gDone, gTodo :: Text

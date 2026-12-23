@@ -47,6 +47,9 @@ runUI screen' inside be hooks player = do
       images = Graphics.screenInfo <$> screen'
   void . forkIO . forever $ threadDelay 5_000_000 >> post env (Msg (refresh env))
   saved <- loadPrefs be
+  watchOffers hooks . post env . Msg $ do
+    (found, bound) <- liftIO ((,) <$> listThemes hooks <*> commandKeys hooks)
+    modify $ \st -> st{themes = found, pluginKeys = bound}
   colourless <- maybe False (not . null) <$> lookupEnv "NO_COLOR"
   colorterm <- lookupEnv "COLORTERM"
   term <- lookupEnv "TERM"
@@ -60,7 +63,9 @@ runUI screen' inside be hooks player = do
           , appHandleEvent = handle env
           , appStartEvent =
               measure >> background env (savedAccount be) (maybe (showSignIn env "" Nothing) (signedIn env))
-          , appAttrMap = \st -> themeMap (noColor st) (richColor st) (prefTheme (prefs st))
+          , appAttrMap = \st -> case chosenTheme st of
+              Just t | richColor st, not (noColor st) -> pluginThemeMap t
+              _ -> themeMap (noColor st) (richColor st) (prefTheme (prefs st))
           }
       vty = maybe (mkVty V.defaultConfig) Graphics.buildVty screen'
   initial <- vty
@@ -144,8 +149,19 @@ dispatch env = \case
                   mapM_ (switchDest env) (take 1 (drop (digitToInt c - 1) (sidebarDests st)))
               | otherwise -> do
                   put st{notice = Nothing}
-                  mapM_ (act env) (lookupAction k mods)
+                  maybe (pluginKey env k mods) (act env) (lookupAction k mods)
       _ -> pure ()
+
+-- | A key Lazyfin has no use for may start a plugin's command.
+pluginKey :: Env -> V.Key -> [V.Modifier] -> M ()
+pluginKey env k mods = do
+  bound <- gets pluginKeys
+  case k of
+    V.KChar c
+      | null mods
+      , (plugin, name) : _ <- [(p, n) | (key, p, n) <- bound, key == c] ->
+          background env (runCommand (plugins env) plugin name) (\() -> pure ())
+    _ -> pure ()
 
 -- | The video is the content: arrows seek and set volume, the rest is playback.
 cinemaKey :: Env -> V.Key -> [V.Modifier] -> M ()
@@ -154,6 +170,7 @@ cinemaKey env k mods = do
   case k of
     _ | k `elem` [V.KEsc, V.KBS, V.KChar 'q'] -> leaveCinema env
     V.KChar 'f' -> modify $ \st -> st{bare = not (bare st)}
+    _ | Nothing <- lookupAction k mods, Nothing <- cinemaAction k mods -> pluginKey env k mods
     _ -> forM_ (cinemaAction k mods) $ \a -> do
       when (a == ShowQueue) $ modify leftCinema
       act env a
@@ -389,7 +406,7 @@ act env action = do
     Shuffle -> shuffleQueue
     Devices -> when (canControlOthers (caps st)) $ switchDest env DDevices
     Settings -> switchDest env DSettings
-    Theme -> savePreferences env nextTheme
+    Theme -> savePreferences env (nextTheme (themes st))
     SignOut -> confirmSignOut (signOut env)
     QuitApp -> halt
   where

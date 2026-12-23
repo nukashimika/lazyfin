@@ -18,19 +18,21 @@ import Control.Monad
 import Data.Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.Aeson.Types (Pair, Parser, parseMaybe)
+import Data.Aeson.Types (Pair, Parser, parseEither, parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as B8
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isControl)
+import Data.Char (isControl, isHexDigit, isAsciiLower, isAsciiUpper, isDigit)
 import Data.Foldable (for_)
 import Data.IORef
-import Data.List (sort, sortOn)
+import Data.List (nubBy, sort, sortOn)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', decodeUtf8Lenient, encodeUtf8)
 import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word8)
+import Numeric (readHex)
 import qualified Data.Vector as V
 import GHC.Clock (getMonotonicTimeNSec)
 import qualified HsLua.Core as Lua
@@ -46,6 +48,7 @@ import System.Timeout (timeout)
 
 import Core.Types
 import UI.Browse (browseUpTo)
+import UI.Keys (builtinKey)
 import Jellyfin.Config (writePrivate)
 
 -- | Microseconds a plugin may take over one event before it is killed.
@@ -66,7 +69,9 @@ data Host = Host
   , queued :: IORef ([Item], Int) -- ^ the queue, as the interface last had it
   , signedIn :: IORef (Maybe (Backend, Incoming -> IO ())) -- ^ the library, and the way to the interface
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
-  , commands :: IORef [(Text, Text)] -- ^ plugin, command
+  , commands :: IORef [(Text, Text, Maybe Char)] -- ^ plugin, command, its key
+  , offeredThemes :: IORef [(Text, PluginTheme)] -- ^ by plugin
+  , repaint :: IORef (IO ()) -- ^ tells the interface that themes or keys changed
   }
 
 -- | A plugin file, and its process unless it is disabled.
@@ -87,7 +92,7 @@ loadPlugins program args dir = do
   host <-
     Host dir (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
-      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef []
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef (pure ())
   scan host >>= writeIORef (loaded host)
   pure host
 
@@ -163,6 +168,7 @@ enable host plugin on = withMVar (managing host) $ \_ -> do
     let set r = atomicModifyIORef' (loaded host) (\ls -> ([if name x == plugin then x{running = r} else x | x <- ls], ()))
     set Nothing
     stop (maybe [] pure (running l))
+    withdraw host (== plugin)
     when on $ start host plugin >>= set . Just
 
 reload :: Host -> IO ()
@@ -170,7 +176,70 @@ reload host = withMVar (managing host) $ \_ -> do
   old <- runningNow host
   writeIORef (loaded host) []
   stop old
+  withdraw host (const True)
   scan host >>= writeIORef (loaded host)
+
+-- | Change what themes there are, and have the interface look again.
+retheme :: Host -> ([(Text, PluginTheme)] -> [(Text, PluginTheme)]) -> IO ()
+retheme host f = atomicModifyIORef' (offeredThemes host) ((,()) . f) >> join (readIORef (repaint host))
+
+withdraw :: Host -> (Text -> Bool) -> IO ()
+withdraw host gone = do
+  atomicModifyIORef' (commands host) ((,()) . filter (\(p, _, _) -> not (gone p)))
+  retheme host (filter (not . gone . fst))
+
+-- | Keys of the plugins that are running; of two claiming one, the first by name has it.
+keysNow :: Host -> IO [(Char, Text, Text)]
+keysNow host = do
+  plugins <- readIORef (loaded host)
+  live <- forM [(name l, r) | l <- plugins, Just r <- [running l]] $ \(plugin, r) ->
+    (\broken -> [plugin | not broken]) <$> readIORef (failed r)
+  bound <- readIORef (commands host)
+  pure . nubBy (\(a, _, _) (b, _, _) -> a == b) $
+    sortOn (\(_, p, _) -> p) [(k, p, c) | (p, c, Just k) <- bound, p `elem` concat live]
+
+-- | Take a plugin's command; a key it cannot have is said, and the command stays without.
+offer :: Host -> Text -> Text -> Maybe Text -> IO ()
+offer host plugin c wanted = do
+  others <- readIORef (commands host)
+  let refuse why = Nothing <$ notify host ("Plugin " <> plugin <> ": " <> why)
+  key <- case T.unpack <$> wanted of
+    Nothing -> pure Nothing
+    Just [k]
+      | builtinKey k -> refuse ("key " <> T.singleton k <> " is Lazyfin's")
+      | isControl k -> refuse "a key is one printable character"
+      | otherwise -> do
+          for_ (take 1 [p | (p, _, Just k') <- others, k' == k, p /= plugin]) $ \other ->
+            notify host ("Key " <> T.singleton k <> " is wanted by " <> min plugin other <> " and " <> max plugin other <> "; " <> min plugin other <> " has it")
+          pure (Just k)
+    Just _ -> refuse "a key is one printable character"
+  atomicModifyIORef' (commands host) (\cs -> ([x | x@(p, c', _) <- cs, (p, c') /= (plugin, c)] ++ [(plugin, c, key)], ()))
+  join (readIORef (repaint host))
+
+-- | A theme as a plugin words it: colours by attribute, each a colour or a table.
+themed :: Value -> Parser PluginTheme
+themed = withObject "theme" $ \o -> do
+  title <- o .: "name"
+  when (T.null title) $ fail "a theme needs a name"
+  colours <- o .: "colours" :: Parser Object
+  PluginTheme title <$> mapM role (KeyMap.toList colours)
+  where
+    role (key, value) = do
+      let named = Key.toText key
+      unless (named `elem` roles) $ fail ("no such colour: " <> T.unpack named)
+      (named,) <$> case value of
+        String s -> (\c -> Paint (Just c) Nothing False False) <$> colour s
+        _ -> flip (withObject "paint") value $ \p ->
+          Paint
+            <$> (p .:? "fg" >>= mapM colour)
+            <*> (p .:? "bg" >>= mapM colour)
+            <*> p .:? "bold" .!= False
+            <*> p .:? "underline" .!= False
+    roles = ["text", "accent", "dim", "strong", "bad", "alarm", "rule", "sel", "held", "field", "fieldOn", "keycap", "surface"]
+    colour s = case T.unpack s of
+      '#' : hex | length hex == 6, all isHexDigit hex, [(n, "")] <- readHex hex -> pure (byte (n `div` 65536), byte (n `div` 256), byte n)
+      _ -> fail "a colour is written #rrggbb"
+    byte = fromIntegral :: Int -> Word8
 
 listing :: Host -> IO [PluginInfo]
 listing host =
@@ -185,7 +254,7 @@ listing host =
         (name l)
         state
         [(Key.toText k, v /= Null) | Right o <- [kept], (k, v) <- KeyMap.toList o]
-        [c | state == PluginOn, (plugin, c) <- offered, plugin == name l])
+        [c | state == PluginOn, (plugin, c, _) <- offered, plugin == name l])
 
 -- | One file per plugin, apart from what the plugin itself may read and write.
 secretsFile :: Text -> IO FilePath
@@ -227,6 +296,9 @@ interfaceHooks host =
     { listPlugins = listing host
     , enablePlugin = enable host
     , reloadPlugins = reload host
+    , listThemes = nubBy (\a b -> themeName a == themeName b) . map snd <$> readIORef (offeredThemes host)
+    , commandKeys = keysNow host
+    , watchOffers = \changed -> writeIORef (repaint host) changed >> changed
     , setSecret = storeSecret host
     , itemSelected = browsed "select"
     , itemOpened = browsed "open"
@@ -250,7 +322,7 @@ serve host plugin program args broken inbox =
     Left (e :: IOException) -> off (T.pack (show e))
     Right () -> pure ()
   where
-    off why = writeIORef broken True >> notify host ("Plugin " <> plugin <> " is off: " <> why)
+    off why = writeIORef broken True >> join (readIORef (repaint host)) >> notify host ("Plugin " <> plugin <> " is off: " <> why)
     live = withFile "/dev/null" WriteMode $ \nowhere -> do
       -- A group of its own: a closing terminal must not end it before it hears "quit".
       (Just to, Just from, _, child) <-
@@ -293,8 +365,12 @@ serve host plugin program args broken inbox =
     field said key = KeyMap.lookup key said >>= parseMaybe parseJSON
     obey said = do
       for_ (field said "notify") (notify host)
-      for_ (field said "register") $ \c ->
-        atomicModifyIORef' (commands host) (\cs -> (filter (/= (plugin, c)) cs ++ [(plugin, c)], ()))
+      for_ (field said "theme" >>= decodeStrict . encodeUtf8) $ \raw ->
+        case parseEither themed raw of
+          Left why -> notify host ("Plugin " <> plugin <> ": " <> T.pack why)
+          Right theme ->
+            retheme host $ \ts -> [t | t@(p, old) <- ts, (p, themeName old) /= (plugin, themeName theme)] ++ [(plugin, theme)]
+      for_ (field said "register") $ \c -> offer host plugin c (field said "key")
       for_ (field said "ui" >>= decodeStrict . encodeUtf8 >>= parseMaybe asked') $ \(ident, what) ->
         readIORef (signedIn host) >>= mapM_ (\(_, emit) -> emit (IncomingAsk plugin ident what))
       let asked = case field said "command" :: Maybe Text of
@@ -334,6 +410,8 @@ Nothing here carries an address or the token.
 -}
 libraryCall :: Backend -> (Incoming -> IO ()) -> Text -> IO (Either Text Value)
 libraryCall backend emit question = case verb of
+  -- An id goes into a request's path, sent with the token: nothing that could steer it.
+  _ | verb `elem` aboutOne, T.null about || T.any (\c -> not (isAsciiLower c || isAsciiUpper c || isDigit c || c == '-')) about -> pure (Left "no such item")
   "search" -> items (searchItems backend about)
   "resume" -> items (resumeItems backend)
   "next_up" -> items (nextUp backend)
@@ -359,6 +437,7 @@ libraryCall backend emit question = case verb of
   _ -> pure (Left ("unknown question " <> verb))
   where
     (verb, about) = T.drop 1 <$> T.breakOn ":" question
+    aboutOne = ["children", "item", "play", "play_next", "queue_add", "watched", "unwatched", "favorite", "unfavorite"]
     send message = Right (Bool True) <$ emit message
     said :: IO (Either ApiError a) -> (a -> Value) -> IO (Either Text Value)
     said act shape = either (Left . T.pack . show) (Right . shape) <$> act
@@ -485,6 +564,7 @@ hookPlayer host begin request emit = do
                   ]
                | t <- statusTracks s
                ]
+        , "chapters" .= [object ["name" .= chapterName c, "start" .= chapterStart c] | c <- playChapters request]
         ]
   writeIORef (playback host) (Just (item ++ ["position" .= playStart request]))
   player <- begin request watched
@@ -673,7 +753,12 @@ setUp stored ask = do
     message <- Lua.tostring 1
     for_ message $ \m -> Lua.liftIO (tell ["notify" .= decodeUtf8Lenient (B.take 1000 m)])
   register "__ui" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["ui" .= decodeUtf8Lenient raw]))
-  register "__register" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["register" .= decodeUtf8Lenient (B.take 100 raw)]))
+  register "__register" $ do
+    given <- mapM Lua.tostring [1, 2]
+    case map (fmap (decodeUtf8Lenient . B.take 100)) given of
+      [Just c, key] -> Lua.liftIO (tell (["register" .= c] ++ ["key" .= k | Just k <- [key]]))
+      _ -> pure ()
+  register "__theme" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["theme" .= decodeUtf8Lenient raw]))
   register "__pause" $ Lua.toboolean 1 >>= \paused -> command "pause" ["value" .= paused]
   register "__seek" $ number "seek"
   register "__seek_by" $ number "seek_by"
@@ -781,6 +866,8 @@ prelude =
   \local function about(verb) return function(x) return ask(verb .. ':' .. tostring(x)) end end\n\
   \local function plain(verb) return function() return ask(verb) end end\n\
   \local function flag(yes, no) return function(id, on) return ask((on and yes or no) .. ':' .. tostring(id)) end end\n\
+  \local theme, __e = __theme, __encode\n\
+  \function lazyfin.theme(name, colours) theme(assert(__e({ name = name, colours = colours }))) end\n\
   \lazyfin.play = about('play')\n\
   \lazyfin.player.next, lazyfin.player.previous = plain('next'), plain('previous')\n\
   \lazyfin.queue = { add = about('queue_add'), play_next = about('play_next'), list = plain('queue') }\n\
@@ -820,9 +907,9 @@ prelude =
   \function lazyfin.confirm(question, done)\n\
   \  lazyfin.list(question, { items = { 'Yes', 'No' }, open = function(answer) done(answer == 'Yes') end })\n\
   \end\n\
-  \function lazyfin.command(name, fn)\n\
+  \function lazyfin.command(name, fn, key)\n\
   \  commands[name] = fn\n\
-  \  offer(name)\n\
+  \  offer(name, key)\n\
   \end\n\
   \function __emit(event, data)\n\
   \  if event == 'command' then\n\
@@ -855,4 +942,4 @@ prelude =
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
   \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
-  \__timer, __store_get, __store_set, __store_all, __ui, __register = nil\n"
+  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme = nil\n"

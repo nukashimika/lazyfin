@@ -274,7 +274,9 @@ helpDialog st at = dialog lk "Keys" width shown'
     columns = if w >= 70 then 2 else 1
     colWidth = (min 76 (w - 2) - 4) `div` columns
     width = min 76 (w - 2) - 2
-    groups = helpGroups (caps st)
+    groups =
+      helpGroups (caps st)
+        <> [("Plugins", [(T.singleton k, clean name) | (k, _, name) <- pluginKeys st]) | not (null (pluginKeys st))]
     -- Move and Browse, then Item on the left; Playback, Queue and General on the right.
     arranged
       | columns == 2 = [[x' | (t, x') <- named, t `elem` ["Move", "Browse", "Item"]], [x' | (t, x') <- named, t `notElem` ["Move", "Browse", "Item"]]]

@@ -6,6 +6,7 @@ import Brick.Widgets.Edit (Editor, editorText)
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.Async (Async)
 import Data.IORef (IORef)
+import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
@@ -127,6 +128,8 @@ data St = St
   , playing :: Maybe Playing
   , queue :: Maybe (Queue Item)
   , prefs :: Prefs
+  , themes :: [PluginTheme] -- ^ what plugins offer
+  , pluginKeys :: [(Char, Text, Text)] -- ^ key, plugin, command
   , caps :: Capabilities
   , listener :: Maybe ThreadId -- ^ receives remote control
   , noColor :: Bool
@@ -166,12 +169,16 @@ initialState :: St
 initialState =
   St
     { screen = Connecting, account = Nothing, views = [], prompt = Nothing, menu = Nothing, help = Nothing
-    , notice = Nothing, playing = Nothing, queue = Nothing, prefs = defaultPrefs, caps = noCapabilities
+    , notice = Nothing, playing = Nothing, queue = Nothing, prefs = defaultPrefs, themes = [], pluginKeys = [], caps = noCapabilities
     , listener = Nothing, noColor = False, zone = utc, nextId = 0
     , dest = DHome, stash = [], libs = [], focus = FMain, sideAt = 0, cameFrom = DHome
     , searchEd = editorText SearchField (Just 1) "", searchGen = 0, termSize = (80, 24)
     , richColor = False, trueColor = False, target = Nothing, panelAt = 0, posters = Map.empty, gridOff = False, cellPx = Nothing, artIds = Map.empty, cinema = False, bare = False, watchable = False, lastSubtitle = Nothing, selSeen = Nothing, selGen = 0, queueSeen = ([], 0)
     }
+
+-- | The plugin's theme in use, if the chosen one is on offer.
+chosenTheme :: St -> Maybe PluginTheme
+chosenTheme st = find ((== prefPluginTheme (prefs st)) . Just . themeName) (themes st)
 
 -- | The device the playback keys act on.
 controlled :: St -> Maybe RemoteSession

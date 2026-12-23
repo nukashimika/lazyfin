@@ -53,11 +53,17 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.play(id)` | Plays an item, from where it was left |
 | `lazyfin.player.next()`, `previous()` | Steps through the queue |
 | `lazyfin.queue.add(id)`, `play_next(id)`, `list()` | Queues an item; `list()` gives `items` and `current` (counted from 1) |
-| `lazyfin.command(name, fn)` | Something you start: listed under the plugin in Settings |
+| `lazyfin.command(name, fn, key)` | Something you start: listed under the plugin in Settings, and, with a key Lazyfin does not use, on that key and in `?` |
 | `lazyfin.list(title, {items, show, open, actions})` | A list; `actions = { d = {"Remove", fn} }` adds a key |
 | `lazyfin.prompt(label, fn, {secret = true})`, `confirm(question, fn)` | A line of text; yes or no |
+| `lazyfin.theme(name, colours)` | Offers a theme in Settings (see below) |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
+
+A theme's `colours` name what they are for: `text` (the ground, usually with `bg`), `accent`, `dim`, `strong`,
+`bad`, `alarm`, `rule`, `sel` (the cursor), `held`, `field`, `fieldOn`, `keycap`, `surface`. Each is `"#rrggbb"`
+or `{ fg = , bg = , bold = , underline = }`; what is left out looks as in Mono. Themes show on 256-colour
+terminals and up (others get Terminal) and never under `NO_COLOR`; symbols stay your setting.
 
 Available: Lua's base, `string`, `table` and `math`. Not available: files,
 processes, network, `require`, `load`, `print`. A plugin that raises an error or
@@ -124,10 +130,13 @@ cannot be written this way.
 - [ ] Change data before it is used (`filter`), starting with subtitle lines
 - [x] The current time
 - [x] Storage per plugin
-- [x] Lists and prompts (search and posters still to do)
-- [ ] Keys, commands and menu entries, shown in `?`
+- [x] Lists and prompts
+- [ ] Search in plugin lists (`/`)
+- [ ] Poster of the highlighted row in plugin lists
+- [x] Keys and commands, shown in `?`
+- [ ] Menu entries on items
 - [ ] Overlays of text and images over menus and video, drawn by Lazyfin:
-  - [ ] test that they layer cleanly over video (the unknown)
+  - [x] test that they layer cleanly over video (they do; video must be drawn below text backgrounds)
   - [ ] they take no keyboard input unless the plugin marks text selectable
   - [ ] selectable text: a key enters, Tab and Shift-Tab move, Enter picks (also a range), Esc leaves; Esc and quit stay Lazyfin's
   - [ ] the current subtitle line as text a plugin can show this way
@@ -145,7 +154,7 @@ cannot be written this way.
   - [ ] the approval says the site receives whatever the plugin sends
 - [ ] REST helper on top of web requests (`lazyfin.rest`): base address and headers set once, query and JSON
       encoding, failures as `nil` and a message, retry of reads when the server says to wait
-- [ ] Themes: a plugin can supply colours and symbols
+- [x] Themes: a plugin can supply colours (symbols stay the user's)
 - [x] Add a subtitle file to what is playing
 - [ ] The Jellyfin token and password are never handed to a plugin, including through URLs
 
@@ -154,4 +163,4 @@ cannot be written this way.
 
 **Before calling it stable**
 - [ ] Two or three real plugins have used it
-- [ ] Example plugins run by the tests
+- [x] Example plugins run by the tests

@@ -5,7 +5,8 @@ import Brick
 import Brick.Widgets.Edit (editorText)
 import Control.Applicative ((<|>))
 import Control.Monad
-import Data.List (findIndex)
+import Control.Monad.IO.Class (liftIO)
+import Data.List (elemIndex, find, findIndex)
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -43,7 +44,12 @@ prompted masked label submit = modify $ \st -> st{prompt = Just (Prompt label (e
 
 -- | On or off; with secrets to set, a menu that has both.
 pluginMenu :: Env -> PluginInfo -> M ()
-pluginMenu env p
+pluginMenu env shown = do
+  p <- liftIO (fromMaybe shown . find ((== pluginName shown) . pluginName) <$> listPlugins (plugins env))
+  pluginChoices env p
+
+pluginChoices :: Env -> PluginInfo -> M ()
+pluginChoices env p
   | null (pluginSecrets p) && null (pluginCommands p) = toggle
   | otherwise =
       openMenuAt 0 (clean plugin) $
@@ -183,8 +189,16 @@ changeSetting env setting signOut = do
     SAudioDelay ->
       openMenu "Audio delay" [check (d == prefAudioDelay p) (delayText d) (save (\x -> x{prefAudioDelay = d})) | d <- audioDelays]
     SBitrate -> bitrateMenu env
-    STheme ->
-      openMenu "Theme" [check (n == prefTheme p `mod` length themeNames) name (save (\x -> x{prefTheme = n})) | (n, name) <- zip [0 ..] themeNames]
+    STheme -> do
+      offered <- gets themes
+      chosen <- gets (fmap themeName . chosenTheme)
+      openMenu "Theme" $
+        [ check (isNothing chosen && n == prefTheme p `mod` length themeNames) name (save (\x -> x{prefTheme = n, prefPluginTheme = Nothing}))
+        | (n, name) <- zip [0 ..] themeNames
+        ]
+          <> [ check (chosen == Just name) (clean name) (save (\x -> x{prefTheme = 0, prefPluginTheme = Just name}))
+             | name <- map themeName offered
+             ]
     SAscii -> save (\x -> x{prefAsciiOnly = not (prefAsciiOnly x)})
     SReloadPlugins -> reloadAll env
     SSignOut -> confirmSignOut signOut
@@ -213,8 +227,16 @@ choiceMenu env v c = case (vPlace v, vDetails v) of
     opts = vOptions v
     set f = updateView (vId v) (\x -> x{vOptions = f (vOptions x)})
 
-nextTheme :: Prefs -> Prefs
-nextTheme p = p{prefTheme = (prefTheme p + 1) `mod` length themeNames}
+-- | Round the built-in themes, then the plugins'.
+nextTheme :: [PluginTheme] -> Prefs -> Prefs
+nextTheme offered p
+  | next < builtin = p{prefTheme = next, prefPluginTheme = Nothing}
+  | otherwise = p{prefTheme = 0, prefPluginTheme = Just (names !! (next - builtin))}
+  where
+    builtin = length themeNames
+    names = map themeName offered
+    here = maybe (prefTheme p `mod` builtin) (+ builtin) (prefPluginTheme p >>= (`elemIndex` names))
+    next = (here + 1) `mod` (builtin + length names)
 
 languageMenu :: Env -> Maybe Text -> (Maybe Text -> Prefs -> Prefs) -> M ()
 languageMenu env chosen set =

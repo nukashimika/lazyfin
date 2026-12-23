@@ -4,6 +4,7 @@ module Core.Types where
 import Data.ByteString (ByteString)
 import Data.Text (Text)
 import Data.Time (UTCTime)
+import Data.Word (Word8)
 
 newtype Secret = Secret {reveal :: Text}
   deriving newtype (Eq)
@@ -162,11 +163,12 @@ data Prefs = Prefs
   , prefTheme :: Int
   , prefAsciiOnly :: Bool
   , prefAudioDelay :: Double -- ^ seconds the sound is delayed against the picture, as in mpv
+  , prefPluginTheme :: Maybe Text -- ^ by name; while no plugin offers it, 'prefTheme' shows
   }
   deriving stock (Eq, Show)
 
 defaultPrefs :: Prefs
-defaultPrefs = Prefs Nothing Nothing False Nothing 1 True 0 False 0
+defaultPrefs = Prefs Nothing Nothing False Nothing 1 True 0 False 0 Nothing
 
 -- * Remote control
 
@@ -379,8 +381,22 @@ data PluginInfo = PluginInfo
   }
   deriving stock (Eq, Show)
 
+-- | How one of the interface's meanings looks; colours are red, green, blue.
+data Paint = Paint
+  { paintFg, paintBg :: Maybe (Word8, Word8, Word8)
+  , paintBold, paintUnderline :: Bool
+  }
+  deriving stock (Eq, Show)
+
+-- | Colours a plugin offers, by the names of the attributes in "UI.Theme".
+data PluginTheme = PluginTheme {themeName :: Text, themePaints :: [(Text, Paint)]}
+  deriving stock (Eq, Show)
+
 data Plugins = Plugins
   { listPlugins :: IO [PluginInfo]
+  , listThemes :: IO [PluginTheme]
+  , commandKeys :: IO [(Char, Text, Text)] -- ^ key, plugin, command
+  , watchOffers :: IO () -> IO () -- ^ runs it now and whenever themes or keys change
   , enablePlugin :: Text -> Bool -> IO () -- ^ remembered; may wait for the plugin to stop
   , reloadPlugins :: IO () -- ^ read the folder again; may wait likewise
   , setSecret :: Text -> Text -> Secret -> IO (Either Text ()) -- ^ plugin, name; empty forgets it

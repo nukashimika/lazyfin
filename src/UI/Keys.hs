@@ -1,6 +1,7 @@
 -- | One table for both dispatch and help, so they cannot disagree.
-module UI.Keys (Action (..), lookupAction, cinemaAction, helpGroups) where
+module UI.Keys (Action (..), lookupAction, builtinKey, cinemaAction, helpGroups) where
 
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Graphics.Vty as V
 
@@ -132,6 +133,10 @@ lookupAction k mods =
     spread b = case actions b of
       [a] -> repeat a
       as -> as
+
+-- | Whether Lazyfin uses the character itself: an action, or a sidebar entry.
+builtinKey :: Char -> Bool
+builtinKey c = isJust (lookupAction (V.KChar c) []) || c `elem` ['1' .. '9']
 
 -- | Help entries the server and user permit, grouped.
 helpGroups :: Capabilities -> [(Text, [(Text, Text)])]

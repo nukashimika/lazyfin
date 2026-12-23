@@ -200,6 +200,33 @@ spec = describe "plugins" $ do
         once "0 nil"
         once "1 nil"
 
+  it "offer themes, which go when the plugin does" $ do
+    let script =
+          "lazyfin.theme('Nord', { text = { fg = '#d8dee9', bg = '#2e3440' }, accent = '#88c0d0', sel = { bg = '#88c0d0', bold = true } })\n\
+          \lazyfin.theme('Bad', { accent = 'blue' })\n"
+    hosting [("a.lua", script)] $ \host _ said _ -> do
+      let hooks = interfaceHooks host
+      said >>= (`shouldSatisfy` T.isInfixOf "#rrggbb")
+      found <- listThemes hooks
+      map themeName found `shouldBe` ["Nord"]
+      (lookup "accent" . themePaints =<< listToMaybe found) `shouldBe` Just (Paint (Just (0x88, 0xc0, 0xd0)) Nothing False False)
+      enablePlugin hooks "a" False
+      listThemes hooks `shouldReturn` []
+
+  it "bind free keys to commands, and say which they cannot have" $ do
+    let script =
+          "lazyfin.command('Mine', function() lazyfin.notify('ran') end, 'y')\n\
+          \lazyfin.command('Theirs', function() end, 'q')\n"
+    hosting [("a.lua", script)] $ \host _ said _ -> do
+      let hooks = interfaceHooks host
+      said >>= (`shouldSatisfy` T.isInfixOf "key q is Lazyfin's")
+      threadDelay 500000
+      commandKeys hooks `shouldReturn` [('y', "a", "Mine")]
+      runCommand hooks "a" "Mine"
+      said `shouldReturn` "ran"
+      enablePlugin hooks "a" False
+      commandKeys hooks `shouldReturn` []
+
   it "hear what is selected and opened" $ do
     mock <- mockBackend
     item <- resumeItems mock >>= either (fail . show) (maybe (fail "no items") pure . listToMaybe)
@@ -285,6 +312,8 @@ spec = describe "plugins" $ do
           \  local id = found[1].id\n\
           \  lib.set_favorite(id, true)\n\
           \  local nothing, why = lazyfin.play('nope')\n\
+          \  local _, refused = lib.set_watched('../Users', true)\n\
+          \  if refused ~= 'no such item' then return lazyfin.notify('took a path') end\n\
           \  lazyfin.notify(lib.item(id).name .. ' ' .. tostring(lib.item(id).favorite) .. ' ' .. tostring(why))\n\
           \  lazyfin.notify(#lib.libraries() > 0 and #lib.children(lib.libraries()[1].id) > 0 and 'listed' or 'empty')\n\
           \  lazyfin.play(id)\n\
