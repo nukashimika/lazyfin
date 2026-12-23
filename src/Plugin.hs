@@ -9,7 +9,7 @@ that wants something is an @ask@, answered with a @reply@ or a @failure@ line.
 A plugin sees playback by wrapping 'StartPlayer' and 'Backend', so the interface
 knows nothing of it.
 -}
-module Plugin (Host, loadPlugins, closePlugins, hookPlayer, hookBackend, onNotice, pluginProcess) where
+module Plugin (Host, loadPlugins, closePlugins, hookPlayer, hookBackend, interfaceHooks, onNotice, pluginProcess) where
 
 import Control.Concurrent
 import Control.Exception
@@ -25,7 +25,7 @@ import Data.Char (isControl)
 import Data.Foldable (for_)
 import Data.IORef
 import Data.List (sort, sortOn)
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', decodeUtf8Lenient, encodeUtf8)
@@ -36,7 +36,7 @@ import qualified HsLua.Core as Lua
 import System.Directory
   (XdgDirectory (XdgData), createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getXdgDirectory, listDirectory, renameFile)
 import System.Exit (ExitCode (ExitFailure))
-import System.FilePath (takeBaseName, takeDirectory, takeExtension, (</>))
+import System.FilePath (takeBaseName, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO
 import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (sigKILL, signalProcess)
@@ -44,14 +44,19 @@ import System.Process
 import System.Timeout (timeout)
 
 import Core.Types
+import Jellyfin.Config (writePrivate)
 
 -- | Microseconds a plugin may take over one event before it is killed.
 limit :: Int
 limit = 2000000
 
 data Host = Host
-  { queues :: [Chan (Maybe Value)] -- ^ one per plugin; Nothing: no more will come
-  , ended :: [MVar ()] -- ^ filled when that plugin is finished with
+  { folder :: FilePath
+  , command :: (FilePath, [String]) -- ^ how to run one plugin, less its file
+  , loaded :: IORef [Loaded]
+  , managing :: MVar () -- ^ held while plugins are started or stopped
+  , vault :: MVar () -- ^ held over the secrets files
+  , handed :: IORef [Text] -- ^ secrets given out, never to be shown
   , children :: IORef [ProcessHandle]
   , current :: IORef (Maybe Player)
   , prepared :: IORef (Maybe (Text, [Pair])) -- ^ what was last asked for, by its URL
@@ -59,43 +64,163 @@ data Host = Host
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
   }
 
+-- | A plugin file, and its process unless it is disabled.
+data Loaded = Loaded {name :: Text, running :: Maybe Running}
+
+data Running = Running
+  { queue :: Chan (Maybe Value) -- ^ Nothing: no more will come
+  , over :: MVar () -- ^ filled when the plugin is finished with
+  , worker :: ThreadId
+  , failed :: IORef Bool
+  }
+
 {- | Start every @*.lua@ in the directory: putting a file there is what turns it
 on. @program@ and @args@ run 'pluginProcess' on the file named after them.
 -}
 loadPlugins :: FilePath -> [String] -> FilePath -> IO Host
 loadPlugins program args dir = do
-  present <- doesDirectoryExist dir
-  files <- if present then sort . filter ((== ".lua") . takeExtension) <$> listDirectory dir else pure []
-  host <- Host [] [] <$> newIORef [] <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
-  running <- forM files $ \file -> do
-    queue <- newChan
-    over <- newEmptyMVar
-    writeChan queue (Just (eventMessage "launch" []))
-    void $ forkFinally (serve host (T.pack (takeBaseName file)) program (args ++ [dir </> file]) queue) (\_ -> putMVar over ())
-    pure (queue, over)
-  pure host{queues = map fst running, ended = map snd running}
+  host <-
+    Host dir (program, args)
+      <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
+  scan host >>= writeIORef (loaded host)
+  pure host
+
+scan :: Host -> IO [Loaded]
+scan host = do
+  present <- doesDirectoryExist (folder host)
+  files <- if present then sort . filter ((== ".lua") . takeExtension) <$> listDirectory (folder host) else pure []
+  off <- disabled host
+  forM files $ \file -> do
+    let plugin = T.pack (takeBaseName file)
+    Loaded plugin <$> if plugin `elem` off then pure Nothing else Just <$> start host plugin
+
+start :: Host -> Text -> IO Running
+start host plugin = do
+  inbox <- newChan
+  finished <- newEmptyMVar
+  broken <- newIORef False
+  writeChan inbox (Just (eventMessage "launch" []))
+  let (program, args) = command host
+      file = folder host </> T.unpack plugin <> ".lua"
+  thread <- forkFinally (serve host plugin program (args ++ [file]) broken inbox) (\_ -> putMVar finished ())
+  pure (Running inbox finished thread broken)
+
+-- | Say goodbye, wait a moment for what is still queued, then end what is left.
+stop :: [Running] -> IO ()
+stop plugins = do
+  for_ plugins $ \r -> writeChan (queue r) (Just (eventMessage "quit" [])) >> writeChan (queue r) Nothing
+  void . timeout limit $ mapM_ (readMVar . over) plugins
+  mapM_ (killThread . worker) plugins
+
+runningNow :: Host -> IO [Running]
+runningNow host = concatMap (maybe [] pure . running) <$> readIORef (loaded host)
+
+broadcast :: Host -> Text -> [Pair] -> IO ()
+broadcast host event fields = runningNow host >>= mapM_ (\r -> writeChan (queue r) (Just (eventMessage event fields)))
 
 eventMessage :: Text -> [Pair] -> Value
 eventMessage event fields = object ["event" .= event, "data" .= object fields]
 
--- | Say goodbye, wait a moment for what is still queued, then kill what is left.
 closePlugins :: Host -> IO ()
 closePlugins host = do
-  for_ (queues host) $ \queue -> writeChan queue (Just (eventMessage "quit" [])) >> writeChan queue Nothing
-  void . timeout limit $ mapM_ readMVar (ended host)
+  void . timeout limit . withMVar (managing host) $ \_ -> runningNow host >>= stop
   readIORef (children host) >>= mapM_ kill
+
+-- | The names of the plugins the user turned off.
+disabled :: Host -> IO [Text]
+disabled host =
+  either (\(_ :: IOException) -> []) (fromMaybe [] . decodeStrict) <$> try (B.readFile (folder host </> "disabled.json"))
+
+enable :: Host -> Text -> Bool -> IO ()
+enable host plugin on = withMVar (managing host) $ \_ -> do
+  others <- filter (/= plugin) <$> disabled host
+  let off = [plugin | not on] ++ others
+  try (B.writeFile (folder host </> "disabled.json") (BL.toStrict (encode off))) >>= \case
+    Left (_ :: IOException) -> notify host "Could not save which plugins are off"
+    Right () -> pure ()
+  before <- readIORef (loaded host)
+  for_ [l | l <- before, name l == plugin] $ \l -> do
+    let set r = atomicModifyIORef' (loaded host) (\ls -> ([if name x == plugin then x{running = r} else x | x <- ls], ()))
+    set Nothing
+    stop (maybe [] pure (running l))
+    when on $ start host plugin >>= set . Just
+
+reload :: Host -> IO ()
+reload host = withMVar (managing host) $ \_ -> do
+  old <- runningNow host
+  writeIORef (loaded host) []
+  stop old
+  scan host >>= writeIORef (loaded host)
+
+listing :: Host -> IO [PluginInfo]
+listing host =
+  readIORef (loaded host) >>= mapM (\l -> do
+    state <- case running l of
+      Nothing -> pure PluginOff
+      Just r -> (\broken -> if broken then PluginFailed else PluginOn) <$> readIORef (failed r)
+    kept <- withMVar (vault host) $ \_ -> secretsFile (name l) >>= readStore
+    pure $ PluginInfo (name l) state [(Key.toText k, v /= Null) | Right o <- [kept], (k, v) <- KeyMap.toList o])
+
+-- | One file per plugin, apart from what the plugin itself may read and write.
+secretsFile :: Text -> IO FilePath
+secretsFile plugin = getXdgDirectory XdgData ("lazyfin/secrets" </> T.unpack plugin <> ".json")
+
+writeSecrets :: FilePath -> Object -> IO (Either Text ())
+writeSecrets path kept =
+  try (writePrivate (takeDirectory path) (takeFileName path) (BL.toStrict (encode kept))) >>= \case
+    Left (e :: IOException) -> pure (Left (T.pack (show e)))
+    Right () -> pure (Right ())
+
+storeSecret :: Host -> Text -> Text -> Secret -> IO (Either Text ())
+storeSecret host plugin key (Secret value) = withMVar (vault host) $ \_ -> do
+  path <- secretsFile plugin
+  readStore path >>= \case
+    Left why -> pure (Left why)
+    Right kept -> writeSecrets path (KeyMap.insert (Key.fromText key) (if T.null value then Null else String value) kept)
+
+-- | A plugin asks for one of its own secrets; asking is what lists it in Settings.
+secret :: Host -> Text -> Text -> IO Value
+secret host plugin key
+  | T.null key || T.length key > 64 = pure $ object ["failure" .= ("a secret's name is 1 to 64 characters" :: Text)]
+  | otherwise = withMVar (vault host) $ \_ -> do
+      path <- secretsFile plugin
+      let k = Key.fromText key
+      readStore path >>= \case
+        Left why -> pure $ object ["failure" .= why]
+        Right kept -> do
+          let found = KeyMap.lookup k kept
+          when (isNothing found) . void $ writeSecrets path (KeyMap.insert k Null kept)
+          for_ found $ \case
+            String value -> atomicModifyIORef' (handed host) (\seen -> (value : filter (/= value) seen, ()))
+            _ -> pure ()
+          pure $ object ["reply" .= fromMaybe Null found]
+
+interfaceHooks :: Host -> Plugins
+interfaceHooks host =
+  Plugins
+    { listPlugins = listing host
+    , enablePlugin = enable host
+    , reloadPlugins = reload host
+    , setSecret = storeSecret host
+    , itemSelected = browsed "select"
+    , itemOpened = browsed "open"
+    }
+  where
+    browsed event account item =
+      broadcast host event (("title" .= itemName item) : describe item ++ ["user" .= accountUser a | Just a <- [account]])
 
 kill :: ProcessHandle -> IO ()
 kill child = getPid child >>= mapM_ (\pid -> void (try (signalProcess sigKILL pid) :: IO (Either IOException ())))
 
 -- | One plugin's life: start it, hand it events one at a time, drop it when it fails.
-serve :: Host -> Text -> FilePath -> [String] -> Chan (Maybe Value) -> IO ()
-serve host name program args queue =
+serve :: Host -> Text -> FilePath -> [String] -> IORef Bool -> Chan (Maybe Value) -> IO ()
+serve host plugin program args broken inbox =
   try live >>= \case
     Left (e :: IOException) -> off (T.pack (show e))
     Right () -> pure ()
   where
-    off why = notify host ("Plugin " <> name <> " is off: " <> why)
+    off why = writeIORef broken True >> notify host ("Plugin " <> plugin <> " is off: " <> why)
     live = withFile "/dev/null" WriteMode $ \nowhere -> do
       -- A group of its own: a closing terminal must not end it before it hears "quit".
       (Just to, Just from, _, child) <-
@@ -118,7 +243,7 @@ serve host name program args queue =
                 Just said
                   | KeyMap.member "done" said -> pure True
                   | Just why <- field said "error" -> False <$ off why
-                  | Just question <- field said "ask" -> answer host question >>= send >> heard remaining
+                  | Just question <- field said "ask" -> answer host plugin question >>= send >> heard remaining
                   | Just seconds <- field said "timer"
                   , Just ident <- field said "id" -> later seconds (ident :: Int) >> heard remaining
                   | otherwise -> obey said >> heard remaining
@@ -126,9 +251,9 @@ serve host name program args queue =
           -- Queued like any event; dropped if the plugin is gone by then.
           later seconds ident = void . forkIO $ do
             threadDelay (round (max 0 (min 1e12 seconds) * 1000000 :: Double)) -- the cap only keeps Int from overflowing
-            writeChan queue (Just (eventMessage "timer" ["id" .= ident]))
+            writeChan inbox (Just (eventMessage "timer" ["id" .= ident]))
           events =
-            readChan queue >>= mapM_ (\message -> do
+            readChan inbox >>= mapM_ (\message -> do
               send message
               going <- heard limit
               when going events)
@@ -138,7 +263,7 @@ serve host name program args queue =
     field said key = KeyMap.lookup key said >>= parseMaybe parseJSON
     obey said = do
       for_ (field said "notify") (notify host)
-      let command = case field said "command" :: Maybe Text of
+      let asked = case field said "command" :: Maybe Text of
             Just "pause" -> SetPaused <$> field said "value"
             Just "seek" -> SeekTo <$> field said "value"
             Just "seek_by" -> SeekBy <$> field said "value"
@@ -152,32 +277,32 @@ serve host name program args queue =
             Just "add_subtitle" ->
               AddSubtitle <$> field said "value" <*> field said "title" <*> field said "language"
             _ -> Nothing
-      for_ command $ \c -> readIORef (current host) >>= mapM_ (\p -> playerCommand p c)
+      for_ asked $ \c -> readIORef (current host) >>= mapM_ (\p -> playerCommand p c)
 
 -- | What a plugin's question gets back.
-answer :: Host -> Text -> IO Value
-answer host = \case
+answer :: Host -> Text -> Text -> IO Value
+answer host plugin = \case
   "state" -> do
     now <- readIORef (playback host)
     pure $ object ["reply" .= fmap object now]
-  other -> pure $ object ["failure" .= ("unknown question " <> other)]
+  other
+    | Just key <- T.stripPrefix "secret:" other -> secret host plugin key
+    | otherwise -> pure $ object ["failure" .= ("unknown question " <> other)]
 
 {- | The plugins' view of the library: what is being played, and by whom. Their
 messages arrive the way another device's would.
 -}
 hookBackend :: Host -> Backend -> Backend
-hookBackend host backend
-  | null (queues host) = backend
-  | otherwise =
-      backend
-        { listenRemote = \emit -> onNotice host (emit . IncomingMessage) >> listenRemote backend emit
-        , preparePlayback = \item options -> do
-            result <- preparePlayback backend item options
-            for_ result $ \(request, _) -> do
-              account <- savedAccount backend
-              writeIORef (prepared host) (Just (playUrl request, describe item ++ ["user" .= accountUser a | Just a <- [account]]))
-            pure result
-        }
+hookBackend host backend =
+  backend
+    { listenRemote = \emit -> onNotice host (emit . IncomingMessage) >> listenRemote backend emit
+    , preparePlayback = \item options -> do
+        result <- preparePlayback backend item options
+        for_ result $ \(request, _) -> do
+          account <- savedAccount backend
+          writeIORef (prepared host) (Just (playUrl request, describe item ++ ["user" .= accountUser a | Just a <- [account]]))
+        pure result
+    }
 
 -- | An item as plugins see it.
 describe :: Item -> [Pair]
@@ -199,8 +324,10 @@ onNotice host shown = atomicModifyIORef' (notices host) (Right shown,) >>= eithe
 
 notify :: Host -> Text -> IO ()
 notify host raw = do
-  -- It ends up on the terminal: no escape sequences, and one line's worth.
-  let message = T.take 200 (T.filter (not . isControl) raw)
+  secrets <- readIORef (handed host)
+  -- It ends up on the terminal: no secrets, no escape sequences, and one line's worth.
+  let hidden = foldr (\s -> T.replace s "•••") raw (filter ((>= 4) . T.length) secrets)
+      message = T.take 200 (T.filter (not . isControl) hidden)
   now <- atomicModifyIORef' (notices host) $ \case
     Left kept -> (Left (take 8 (message : kept)), Nothing)
     Right shown -> (Right shown, Just shown)
@@ -208,72 +335,70 @@ notify host raw = do
 
 -- | Tell the plugins about everything this player plays, and let them steer it.
 hookPlayer :: Host -> StartPlayer -> StartPlayer
-hookPlayer host start request emit
-  | null (queues host) = start request emit
-  | otherwise = do
-      -- Position, and pause, as last reported: at most one "progress" a second.
-      seen <- newIORef (playStart request, False, Nothing :: Maybe Double)
-      previous <- newIORef Nothing
-      known <- readIORef (prepared host)
-      let item = ("title" .= playTitle request) : concat [fields | Just (url, fields) <- [known], url == playUrl request]
-          send :: Text -> [Pair] -> IO ()
-          send event fields = mapM_ (`writeChan` Just (eventMessage event (item ++ fields))) (queues host)
-          chosen kind s = listToMaybe [trackId t | t <- statusTracks s, trackKind t == kind, trackSelected t]
-          changes old s = do
-            let selection x = (chosen AudioTrack x, chosen SubtitleTrack x)
-            -- Tracks turning up for the first time are not a change.
-            when (not (null (statusTracks old)) && selection old /= selection s) $
-              send "track" $
-                ["audio" .= i | Just i <- [chosen AudioTrack s]] ++ ["subtitle" .= i | Just i <- [chosen SubtitleTrack s]]
-            when (statusSpeed old /= statusSpeed s) $ send "speed" ["speed" .= statusSpeed s]
-            when (statusVolume old /= statusVolume s) $ send "volume" ["volume" .= statusVolume s]
-            when (statusChapter old /= statusChapter s) $ for_ (statusChapter s) $ \i ->
-              send "chapter" $
-                ("chapter" .= (i + 1)) : ["chapter_name" .= chapterName c | c <- take 1 (drop i (playChapters request))]
-          watched event = do
-            case event of
-              Status s -> do
-                (_, wasPaused, told) <- readIORef seen
-                let at = statusPosition s
-                    paused = statusPaused s
-                    fields = ["position" .= at, "paused" .= paused] ++ ["duration" .= d | Just d <- [statusDuration s]]
-                    due = maybe True ((>= 1) . abs . subtract at) told
-                writeIORef (playback host) (Just (item ++ fields ++ detail s))
-                when (paused /= wasPaused) $ send (if paused then "pause" else "resume") fields
-                when due $ send "progress" fields
-                atomicModifyIORef' previous (Just s,) >>= mapM_ (`changes` s)
-                writeIORef seen (at, paused, if due then Just at else told)
-              Ended reason -> do
-                (at, _, _) <- readIORef seen
-                writeIORef (current host) Nothing
-                writeIORef (playback host) Nothing
-                send "end" ["position" .= at, "reason" .= word reason]
-              AudioMissing _ -> pure ()
-            emit event
-          word :: EndReason -> Text
-          word = \case
-            Finished -> "finished"
-            Stopped -> "stopped"
-            Failed _ -> "failed"
-          detail s =
-            [ "speed" .= statusSpeed s
-            , "volume" .= statusVolume s
-            , "tracks"
-                .= [ object
-                      [ "id" .= trackId t
-                      , "kind" .= (if trackKind t == AudioTrack then "audio" else "subtitle" :: Text)
-                      , "label" .= trackLabel t
-                      , "language" .= fromMaybe "" (trackLanguage t)
-                      , "selected" .= trackSelected t
-                      ]
-                   | t <- statusTracks s
-                   ]
-            ]
-      writeIORef (playback host) (Just (item ++ ["position" .= playStart request]))
-      player <- start request watched
-      writeIORef (current host) (Just player)
-      send "start" ["position" .= playStart request, "audio_only" .= playAudioOnly request]
-      pure player
+hookPlayer host begin request emit = do
+  -- Position, and pause, as last reported: at most one "progress" a second.
+  seen <- newIORef (playStart request, False, Nothing :: Maybe Double)
+  previous <- newIORef Nothing
+  known <- readIORef (prepared host)
+  let item = ("title" .= playTitle request) : concat [fields | Just (url, fields) <- [known], url == playUrl request]
+      send :: Text -> [Pair] -> IO ()
+      send event fields = broadcast host event (item ++ fields)
+      chosen kind s = listToMaybe [trackId t | t <- statusTracks s, trackKind t == kind, trackSelected t]
+      changes old s = do
+        let selection x = (chosen AudioTrack x, chosen SubtitleTrack x)
+        -- Tracks turning up for the first time are not a change.
+        when (not (null (statusTracks old)) && selection old /= selection s) $
+          send "track" $
+            ["audio" .= i | Just i <- [chosen AudioTrack s]] ++ ["subtitle" .= i | Just i <- [chosen SubtitleTrack s]]
+        when (statusSpeed old /= statusSpeed s) $ send "speed" ["speed" .= statusSpeed s]
+        when (statusVolume old /= statusVolume s) $ send "volume" ["volume" .= statusVolume s]
+        when (statusChapter old /= statusChapter s) $ for_ (statusChapter s) $ \i ->
+          send "chapter" $
+            ("chapter" .= (i + 1)) : ["chapter_name" .= chapterName c | c <- take 1 (drop i (playChapters request))]
+      watched event = do
+        case event of
+          Status s -> do
+            (_, wasPaused, told) <- readIORef seen
+            let at = statusPosition s
+                paused = statusPaused s
+                fields = ["position" .= at, "paused" .= paused] ++ ["duration" .= d | Just d <- [statusDuration s]]
+                due = maybe True ((>= 1) . abs . subtract at) told
+            writeIORef (playback host) (Just (item ++ fields ++ detail s))
+            when (paused /= wasPaused) $ send (if paused then "pause" else "resume") fields
+            when due $ send "progress" fields
+            atomicModifyIORef' previous (Just s,) >>= mapM_ (`changes` s)
+            writeIORef seen (at, paused, if due then Just at else told)
+          Ended reason -> do
+            (at, _, _) <- readIORef seen
+            writeIORef (current host) Nothing
+            writeIORef (playback host) Nothing
+            send "end" ["position" .= at, "reason" .= word reason]
+          AudioMissing _ -> pure ()
+        emit event
+      word :: EndReason -> Text
+      word = \case
+        Finished -> "finished"
+        Stopped -> "stopped"
+        Failed _ -> "failed"
+      detail s =
+        [ "speed" .= statusSpeed s
+        , "volume" .= statusVolume s
+        , "tracks"
+            .= [ object
+                  [ "id" .= trackId t
+                  , "kind" .= (if trackKind t == AudioTrack then "audio" else "subtitle" :: Text)
+                  , "label" .= trackLabel t
+                  , "language" .= fromMaybe "" (trackLanguage t)
+                  , "selected" .= trackSelected t
+                  ]
+               | t <- statusTracks s
+               ]
+        ]
+  writeIORef (playback host) (Just (item ++ ["position" .= playStart request]))
+  player <- begin request watched
+  writeIORef (current host) (Just player)
+  send "start" ["position" .= playStart request, "audio_only" .= playAudioOnly request]
+  pure player
 
 -- * Inside the plugin's process
 
@@ -317,7 +442,7 @@ pluginProcess file = do
         outcome <- try (Lua.runWith l act)
         writeIORef running 0
         case outcome of
-          Left (e :: SomeException) -> tell ["error" .= T.take 200 (T.pack (displayException e))] >> pure False
+          Left (e :: SomeException) -> tell ["error" .= T.take 2000 (T.pack (displayException e))] >> pure False
           Right () -> tell ["done" .= True] >> pure True
       serveEvents = do
         closed <- isEOF
@@ -528,7 +653,7 @@ setUp stored ask = do
 
 prelude :: B.ByteString
 prelude =
-  "local handlers = { start = {}, progress = {}, pause = {}, resume = {}, ['end'] = {},\n\
+  "local handlers = { start = {}, progress = {}, pause = {}, resume = {}, ['end'] = {}, select = {}, open = {},\n\
   \  track = {}, speed = {}, volume = {}, chapter = {}, launch = {}, quit = {} }\n\
   \local timers, last = {}, 0\n\
   \local start, store_get, store_set, store_all = __timer, __store_get, __store_set, __store_all\n\
@@ -559,6 +684,7 @@ prelude =
   \}\n\
   \local ask = __ask\n\
   \function lazyfin.player.state() return ask('state') end\n\
+  \function lazyfin.secret(name) return ask('secret:' .. tostring(name)) end\n\
   \function __emit(event, data)\n\
   \  if event == 'timer' then\n\
   \    local t = timers[data.id]\n\

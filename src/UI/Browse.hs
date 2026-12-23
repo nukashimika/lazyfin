@@ -103,7 +103,9 @@ request env v = case vPlace v of
       let rows = detailRows c item d
        in setRows rows (length rows) view{vDetails = Just d}
   PDevices -> fetch (remoteSessions (backend env)) $ \ss -> setRows (map DeviceRow ss) (length ss)
-  PSettings -> gets (\st -> settingRows (caps st) (account st)) >>= now
+  PSettings -> do
+    found <- liftIO (listPlugins (plugins env))
+    gets (\st -> settingRows (caps st) (account st) found) >>= now
   PQueue -> syncQueue
   -- Recordings, then the channels themselves.
   PLive ->
@@ -278,11 +280,15 @@ patchItem ident f = do
       , playing = fmap (\p -> p{pItem = g (pItem p)}) (playing st)
       }
 
+-- | Plugins stop and start off the interface's thread.
+reloadAll :: Env -> M ()
+reloadAll env = background env (reloadPlugins (plugins env)) (\() -> refresh env)
+
 -- | Re-read the current view without flashing it, for things that change on their own.
 refresh :: Env -> M ()
 refresh env =
   topView >>= mapM_ (\v ->
-    when (vPlace v == PDevices && vLoad v == Ready) (request env v))
+    when (vPlace v `elem` [PDevices, PSettings] && vLoad v == Ready) (request env v))
 
 viewRows :: View -> [Row]
 viewRows = toList . vRows

@@ -214,6 +214,7 @@ hints st
         Just (QueueRow _ _ _) -> [("enter", "Play"), ("d", "Remove"), ("x", "Shuffle"), ("R", "Repeat")]
         Just (DeviceRow _) -> [("enter", "Control"), ("m", "Message")]
         Just (SettingRow _) -> [("enter", "Change")]
+        Just (PluginRow _) -> [("enter", "Change")]
         Just (PlayRow _) -> [("enter", "Play"), ("esc", "Back")]
         Just TranscodedRow -> [("enter", "Play"), ("esc", "Back")]
         Just (ChoiceRow _) -> [("enter", "Choose"), ("p", "Play"), ("esc", "Back")]
@@ -257,12 +258,13 @@ menuDialog st m = dialog lk (mTitle m) width (map one shownLines)
 promptDialog :: St -> Prompt -> Widget Name
 promptDialog st p =
   dialog lk (prLabel p) (min 60 (fst (termSize st) - 4))
-    [ withAttr accent (txt (gHeld (g lk) <> " ")) <+> withAttr fieldOn (renderEditor (label lk . T.concat) True (prEditor p))
+    [ withAttr accent (txt (gHeld (g lk) <> " ")) <+> withAttr fieldOn (renderEditor (label lk . masked . T.concat) True (prEditor p))
     , txt " "
-    , keyHints lk 40 [("enter", "Send"), ("esc", "Cancel")]
+    , keyHints lk 40 [("enter", if prSecret p then "Save" else "Send"), ("esc", "Cancel")]
     ]
   where
     lk = look st
+    masked = if prSecret p then T.concatMap (const (gMask (g lk))) else id
 
 helpDialog :: St -> Int -> Widget Name
 helpDialog st at = dialog lk "Keys" width shown'

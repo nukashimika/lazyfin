@@ -36,7 +36,27 @@ detail :: Text -> Text -> M () -> Entry
 detail label value = Entry label value Nothing
 
 ask :: Text -> (Text -> M ()) -> M ()
-ask label submit = modify $ \st -> st{prompt = Just (Prompt label (editorText PromptField (Just 1) "") submit)}
+ask = prompted False
+
+prompted :: Bool -> Text -> (Text -> M ()) -> M ()
+prompted masked label submit = modify $ \st -> st{prompt = Just (Prompt label (editorText PromptField (Just 1) "") submit masked)}
+
+-- | On or off; with secrets to set, a menu that has both.
+pluginMenu :: Env -> PluginInfo -> M ()
+pluginMenu env p
+  | null (pluginSecrets p) = toggle
+  | otherwise =
+      openMenuAt 0 (clean plugin) $
+        check enabled "Enabled" toggle
+          : [detail (clean key) (if set then "Set" else "") (prompted True (clean key) (\typed -> mapM_ (store key) (nonBlank typed))) | (key, set) <- pluginSecrets p]
+          <> [entry ("Clear " <> clean key) (store key "") | (key, True) <- pluginSecrets p]
+  where
+    plugin = pluginName p
+    enabled = pluginState p /= PluginOff
+    toggle = background env (enablePlugin (plugins env) plugin (not enabled)) (\() -> refresh env)
+    store key value =
+      background env (setSecret (plugins env) plugin key (Secret (T.strip value))) $
+        either problem (\() -> refresh env)
 
 sortMenu :: Env -> M ()
 sortMenu env =
@@ -165,6 +185,7 @@ changeSetting env setting signOut = do
     STheme ->
       openMenu "Theme" [check (n == prefTheme p `mod` length themeNames) name (save (\x -> x{prefTheme = n})) | (n, name) <- zip [0 ..] themeNames]
     SAscii -> save (\x -> x{prefAsciiOnly = not (prefAsciiOnly x)})
+    SReloadPlugins -> reloadAll env
     SSignOut -> confirmSignOut signOut
 
 -- | A label that is only a language code reads as the language.

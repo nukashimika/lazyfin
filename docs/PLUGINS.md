@@ -1,7 +1,8 @@
 # Plugins (experimental, api 0)
 
 Anything here may change or be redesigned. Put a `.lua` file in
-`~/.config/lazyfin/plugins/` to turn it on; remove it to turn it off.
+`~/.config/lazyfin/plugins/` to install it. Settings lists the plugins found: Enter turns one off or on
+(remembered) and sets its secrets; "Reload", or `r`, reads the folder again without restarting.
 
 ```lua
 lazyfin.on("start", function(e)
@@ -24,8 +25,10 @@ episode's are not its series').
 | `speed` | `speed` |
 | `volume` | `volume` (0 when muted) |
 | `chapter` (the server's chapters) | `chapter` (from 1), `chapter_name` |
-| `launch` | none |
-| `quit` | none; playback's `end` comes first |
+| `select` (the selection has rested for half a second) | the item fields above; `title` is its name |
+| `open` (its page or contents) | as `select` |
+| `launch` | none; also after being turned on or reloaded |
+| `quit` | none; playback's `end` comes first. Also before being turned off or reloaded |
 
 Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing they say by then.
 
@@ -40,6 +43,7 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.player.chapter_by(n)` | Steps `n` chapters, back if negative |
 | `lazyfin.player.add_subtitle(text, title, language)` | Shows the contents of an SRT, ASS or WebVTT file over what is playing; not with mpv |
 | `lazyfin.storage.set(key, value)`, `get(key)`, `all()` | Kept between runs, one file per plugin in `~/.local/share/lazyfin/plugins/`; `nil` forgets a key |
+| `lazyfin.secret(name)` | A value the user sets in Settings, such as an API key; `nil` until then. Asking lists the name there |
 | `lazyfin.after(seconds, fn)`, `every(seconds, fn)`, `cancel(id)` | Timers, in seconds |
 | `lazyfin.json.encode(value)`, `decode(text)` | To and from JSON; `nil` and a message on failure. A table counting from 1 is an array, any other (an empty one too) an object; JSON `null` decodes to `nil` |
 | `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`; `nil` if nothing |
@@ -48,7 +52,11 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 
 Available: Lua's base, `string`, `table` and `math`. Not available: files,
 processes, network, `require`, `load`, `print`. A plugin that raises an error or
-takes more than 2 seconds over an event is switched off until Lazyfin restarts.
+takes more than 2 seconds over an event is switched off until it is reloaded or Lazyfin restarts.
+
+Secrets are kept in `~/.local/share/lazyfin/secrets/`, one file per plugin, readable by you only and not
+encrypted. A plugin gets only its own. Lazyfin blanks them out of notices and errors; what a plugin does with
+one otherwise, such as storing it, is up to the plugin.
 
 Each plugin runs in a process of its own, started from the Lazyfin program and
 killed if it hangs. It never holds your Jellyfin token, and costs about 16 MB of
@@ -82,7 +90,7 @@ cannot be written this way.
 - [x] A hang inside a built-in (a pathological string pattern) is stopped too
 - [ ] Memory limit
 - [ ] Operating-system sandbox for the process (today only Lua is restricted)
-- [ ] A way to list, disable and reload plugins
+- [x] A way to list, disable and reload plugins
 
 **Events and control**
 - [x] start, progress, pause, resume, end
@@ -91,7 +99,7 @@ cannot be written this way.
 - [x] IMDb/TMDB ids
 - [x] Timers (sleep timer, reminders, periodic sync)
 - [x] Events for Lazyfin starting and quitting
-- [ ] Browsing events: an item selected or opened
+- [x] Browsing events: an item selected or opened
 - [ ] Playback exposed in full:
   - [x] events for track, speed, volume and chapter changes
   - [ ] read at any time: position, tracks, chapters, speed, volume, queue
@@ -118,7 +126,7 @@ cannot be written this way.
   - [ ] redrawn on resize without asking the plugin
 - [ ] Library: search, browse, next up, play, mark watched
 - [x] JSON
-- [ ] Secret settings
+- [x] Secret settings
 - [ ] Web requests, made by Lazyfin and never by the plugin:
   - [ ] the file declares its sites; approved once, and again if the list grows
   - [ ] HTTPS only; redirects stay on approved sites

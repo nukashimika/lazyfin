@@ -3,6 +3,7 @@ module PluginSpec (spec) where
 import Control.Concurrent
 import Control.Exception (bracket, finally)
 import Control.Monad (replicateM)
+import Data.Bits ((.&.))
 import Data.List (sort)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -13,6 +14,7 @@ import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 import System.IO
 import System.Process
+import System.Posix.Files (fileMode, getFileStatus)
 import System.Posix.Temp (mkdtemp)
 import System.Timeout (timeout)
 import Test.Hspec
@@ -197,6 +199,72 @@ spec = describe "plugins" $ do
       flip finally (maybe (unsetEnv "XDG_DATA_HOME") (setEnv "XDG_DATA_HOME") old) $ do
         once "0 nil"
         once "1 nil"
+
+  it "hear what is selected and opened" $ do
+    mock <- mockBackend
+    item <- resumeItems mock >>= either (fail . show) (maybe (fail "no items") pure . listToMaybe)
+    let script =
+          "lazyfin.on('select', function(e) lazyfin.notify('select ' .. e.id .. ' ' .. e.user) end)\n\
+          \lazyfin.on('open', function(e) lazyfin.notify('open ' .. e.name) end)\n"
+        ItemId ident = itemId item
+    hosting [("a.lua", script)] $ \host _ said _ -> do
+      itemSelected (interfaceHooks host) (Just (Account "server" "alice")) item
+      itemOpened (interfaceHooks host) Nothing item
+      replicateM 2 said `shouldReturn` ["select " <> ident <> " alice", "open " <> itemName item]
+
+  it "can be disabled, which is remembered, and reloaded" $
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      let script word = "lazyfin.on('launch', function() lazyfin.notify('" <> word <> "') end)"
+      writeFile (dir </> "a.lua") (script "a")
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      let load = do
+            host <- loadPlugins program ["--plugin-host"] dir
+            said <- newChan
+            onNotice host (writeChan said)
+            pure (host, interfaceHooks host, timeout 5000000 (readChan said) >>= maybe (fail "nothing came") pure)
+          states hooks = map (\p -> (pluginName p, pluginState p)) <$> listPlugins hooks
+      (host, hooks, next) <- load
+      flip finally (closePlugins host) $ do
+        next `shouldReturn` "a"
+        enablePlugin hooks "a" False
+        states hooks `shouldReturn` [("a", PluginOff)]
+        writeFile (dir </> "b.lua") (script "b")
+        reloadPlugins hooks
+        next `shouldReturn` "b"
+        states hooks `shouldReturn` [("a", PluginOff), ("b", PluginOn)]
+      (again, hooks', next') <- load
+      flip finally (closePlugins again) $ do
+        next' `shouldReturn` "b"
+        states hooks' `shouldReturn` [("a", PluginOff), ("b", PluginOn)]
+        enablePlugin hooks' "a" True
+        next' `shouldReturn` "a"
+
+  it "get their own secrets only, kept private and never shown" $
+    bracket (mkdtemp "/tmp/lazyfin-data-") removeDirectoryRecursive $ \home -> do
+      old <- lookupEnv "XDG_DATA_HOME"
+      setEnv "XDG_DATA_HOME" home
+      let script =
+            "lazyfin.on('open', function() lazyfin.notify(tostring(lazyfin.secret('key'))) end)\n\
+            \lazyfin.on('select', function() error('bad ' .. lazyfin.secret('key')) end)\n"
+      flip finally (maybe (unsetEnv "XDG_DATA_HOME") (setEnv "XDG_DATA_HOME") old) $ do
+        mock <- mockBackend
+        item <- resumeItems mock >>= either (fail . show) (maybe (fail "no items") pure . listToMaybe)
+        hosting [("a.lua", script), ("b.lua", "lazyfin.on('open', function() lazyfin.notify('b ' .. tostring(lazyfin.secret('key'))) end)")] $
+          \host _ said _ -> do
+            let hooks = interfaceHooks host
+                open = itemOpened hooks Nothing item
+            open
+            sort <$> replicateM 2 said `shouldReturn` ["b nil", "nil"]
+            map pluginSecrets <$> listPlugins hooks `shouldReturn` [[("key", False)], [("key", False)]]
+            setSecret hooks "a" "key" (Secret "hunter22") `shouldReturn` Right ()
+            mode <- fileMode <$> getFileStatus (home </> "lazyfin/secrets/a.json")
+            mode .&. 0o777 `shouldBe` 0o600
+            open
+            -- Even a plugin showing it is not let through.
+            sort <$> replicateM 2 said `shouldReturn` ["b nil", "•••"]
+            itemSelected hooks Nothing item
+            failure <- said
+            failure `shouldSatisfy` \m -> "•••" `T.isInfixOf` m && not ("hunter22" `T.isInfixOf` m)
 
   it "run timers once or repeatedly until cancelled" $ do
     let script =

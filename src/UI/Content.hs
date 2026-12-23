@@ -215,6 +215,12 @@ row st width v (n, r) = case r of
      in rowLine lk width emphasis (if taken then gOn (g lk) else " ") (if remoteControllable s then mempty else rule) (remoteDevice s) note
   ControlRow c -> control st width emphasis c
   SettingRow s -> setting st width emphasis s
+  PluginRow p ->
+    let state = case pluginState p of
+          PluginOn -> "On"
+          PluginOff -> "Off"
+          PluginFailed -> "Failed"
+     in rowLine lk width emphasis " " mempty (padTo lk 20 (clean (pluginName p)) <> state) ""
   QueueRow k i current ->
     let played = maybe False ((k <) . Q.position) (queue st)
         glyph
@@ -283,6 +289,7 @@ setting st width emphasis s = rowLine lk width emphasis " " mempty (padTo lk 20 
       SBitrate -> ("Max bitrate", bitrateName (prefMaxBitrate p))
       STheme -> ("Theme", themeNames !! (prefTheme p `mod` length themeNames))
       SAscii -> ("ASCII only", onOff (prefAsciiOnly p))
+      SReloadPlugins -> ("Reload", "")
       SSignOut -> ("Sign out", "")
 
 itemRow :: St -> Int -> Emphasis -> View -> Item -> Widget Name

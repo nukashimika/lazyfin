@@ -29,6 +29,7 @@ newtype Msg = Msg (M ())
 
 data Env = Env
   { backend :: Backend
+  , plugins :: Plugins
   , startPlayer :: StartPlayer
   , post :: Msg -> IO () -- ^ never blocks
   , graphics :: Maybe Graphics.Screen -- ^ a terminal that shows real images
@@ -92,6 +93,7 @@ data Prompt = Prompt
   { prLabel :: Text
   , prEditor :: Editor Text Name
   , prSubmit :: Text -> M ()
+  , prSecret :: Bool -- ^ masked
   }
 
 data Notice = Info Text | Problem Text
@@ -150,6 +152,8 @@ data St = St
   , bare :: Bool -- ^ cinema without controls
   , watchable :: Bool -- ^ video plays inside this terminal
   , lastSubtitle :: Maybe (ItemId, Int) -- ^ what the subtitle key last turned off
+  , selSeen :: Maybe ItemId -- ^ the selection plugins are, or are about to be, told of
+  , selGen :: Int -- ^ drops selections that did not rest
   }
 
 -- | Nothing is offered until the server says it is allowed.
@@ -164,7 +168,7 @@ initialState =
     , listener = Nothing, noColor = False, zone = utc, nextId = 0
     , dest = DHome, stash = [], libs = [], focus = FMain, sideAt = 0, cameFrom = DHome
     , searchEd = editorText SearchField (Just 1) "", searchGen = 0, termSize = (80, 24)
-    , richColor = False, trueColor = False, target = Nothing, panelAt = 0, posters = Map.empty, gridOff = False, cellPx = Nothing, artIds = Map.empty, cinema = False, bare = False, watchable = False, lastSubtitle = Nothing
+    , richColor = False, trueColor = False, target = Nothing, panelAt = 0, posters = Map.empty, gridOff = False, cellPx = Nothing, artIds = Map.empty, cinema = False, bare = False, watchable = False, lastSubtitle = Nothing, selSeen = Nothing, selGen = 0
     }
 
 -- | The device the playback keys act on.
@@ -206,6 +210,7 @@ signedOut st =
     , caps = noCapabilities
     , stash = []
     , libs = []
+    , selSeen = Nothing
     , posters = Map.empty
     , dest = DHome
     , focus = FMain

@@ -35,14 +35,14 @@ import UI.SignIn
 import UI.State
 import UI.Theme
 
-runUI :: Maybe Graphics.Screen -> Bool -> Backend -> StartPlayer -> IO ()
-runUI screen' inside be player = do
+runUI :: Maybe Graphics.Screen -> Bool -> Backend -> Plugins -> StartPlayer -> IO ()
+runUI screen' inside be hooks player = do
   -- An unbounded queue in front of the BChan, so callbacks never block.
   inbox <- newChan
   events <- newBChan 64
   void . forkIO . forever $ readChan inbox >>= writeBChan events
   playbacks <- newIORef []
-  let env = Env be player (writeChan inbox) screen' inside playbacks
+  let env = Env be hooks player (writeChan inbox) screen' inside playbacks
       images = Graphics.screenInfo <$> screen'
   void . forkIO . forever $ threadDelay 5_000_000 >> post env (Msg (refresh env))
   saved <- loadPrefs be
@@ -88,8 +88,23 @@ handle env e = do
   -- A resize or a new selection can take the panel away from under the cursor.
   modify $ \st -> if focus st == FPanel && FPanel `notElem` regions st then st{focus = FMain} else st
   wantPosters env
+  noteSelection env
   -- Said after every event, so the video can never outlive the view that shows it.
   forM_ (graphics env) $ \g -> gets videoRect >>= liftIO . Graphics.setVideo g
+
+-- | Plugins hear of a selection once it has rested.
+noteSelection :: Env -> M ()
+noteSelection env = do
+  st <- get
+  forM_ (subject' st) $ \i -> unless (selSeen st == Just (itemId i)) $ do
+    let n = selGen st + 1
+    put st{selSeen = Just (itemId i), selGen = n}
+    background env (threadDelay 500_000) $ \() -> do
+      later <- get
+      when (selGen later == n) $
+        if (itemId <$> subject' later) == Just (itemId i)
+          then liftIO (itemSelected (plugins env) (account later) i)
+          else put later{selSeen = Nothing}
 
 measure :: M ()
 measure = do
@@ -274,7 +289,7 @@ act env action = do
         | Just _ <- column st -> navigate env (move 1)
         | opens row -> activate env False
         -- A playable item opens its details.
-        | Just (ItemRow i) <- row -> open env (PDetails i) (itemName i)
+        | Just (ItemRow i) <- row -> openItem env (PDetails i) i
         | otherwise -> pure ()
     Leftward -> case focus st of
       FSide -> pure ()
@@ -300,9 +315,11 @@ act env action = do
     Search -> do
       switchDest env DSearch
       modify $ \s -> s{views = take 1 (reverse (views s)), focus = FSearch}
-    Reload -> reload env
+    Reload
+      | place == Just PSettings -> reloadAll env
+      | otherwise -> reload env
     ShowDetails -> forM_ item $ \i ->
-      unless (place == Just (PDetails i)) $ open env (PDetails i) (itemName i)
+      unless (place == Just (PDetails i)) $ openItem env (PDetails i) i
     SortMenu -> sortMenu env
     FilterMenu -> filterMenu env 0
     Help -> modify $ \s -> s{help = Just 0}
@@ -371,6 +388,7 @@ act env action = do
       Just (NavRow _ _) -> True
       Just (DeviceRow _) -> True
       Just (SettingRow _) -> True
+      Just (PluginRow _) -> True
       _ -> False
     leave =
       gets (length . views) >>= \n ->
@@ -385,6 +403,11 @@ signOut env = do
   liftIO (void (forkIO (logout (backend env))))
   showSignIn env "" Nothing
 
+openItem :: Env -> Place -> Item -> M ()
+openItem env place i = do
+  gets account >>= \who -> liftIO (itemOpened (plugins env) who i)
+  open env place (itemName i)
+
 -- | Enter opens or plays; @l@ only ever opens.
 activate :: Env -> Bool -> M ()
 activate env enter =
@@ -395,6 +418,7 @@ activate env enter =
           modify $ \st -> st{target = if fmap remoteId (target st) == Just (remoteId s) then Nothing else Just s}
       | otherwise -> info (remoteDevice s <> " is view only")
     SettingRow s -> changeSetting env s (signOut env)
+    PluginRow p -> pluginMenu env p
     ControlRow c | enter -> case c of
       CAudio -> trackMenu env AudioTrack
       CSubtitles -> trackMenu env SubtitleTrack
@@ -402,7 +426,7 @@ activate env enter =
     ItemRow i
       | enter, playable (itemKind i) -> playSelected env False
       | enter, itemKind i == Program -> watchProgramme env v i
-      | Just place <- openPlace i -> open env place (itemName i)
+      | Just place <- openPlace i -> openItem env place i
       | otherwise -> pure ()
     _ | not enter -> pure ()
     PlayRow from -> forM_ (subject v) $ playOne env (vOptions v) False . (\i -> i{itemPosition = from})

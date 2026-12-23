@@ -356,3 +356,24 @@ data Backend = Backend
   , searchItems :: Text -> IO (Either ApiError [Item])
   , preparePlayback :: Item -> PlayOptions -> IO (Either ApiError (PlayRequest, Reporter))
   }
+
+-- * Plugins, as the interface sees them
+
+data PluginState = PluginOn | PluginOff | PluginFailed
+  deriving stock (Eq, Show)
+
+data PluginInfo = PluginInfo
+  { pluginName :: Text
+  , pluginState :: PluginState
+  , pluginSecrets :: [(Text, Bool)] -- ^ those it has asked for, and whether each is set
+  }
+  deriving stock (Eq, Show)
+
+data Plugins = Plugins
+  { listPlugins :: IO [PluginInfo]
+  , enablePlugin :: Text -> Bool -> IO () -- ^ remembered; may wait for the plugin to stop
+  , reloadPlugins :: IO () -- ^ read the folder again; may wait likewise
+  , setSecret :: Text -> Text -> Secret -> IO (Either Text ()) -- ^ plugin, name; empty forgets it
+  , itemSelected :: Maybe Account -> Item -> IO ()
+  , itemOpened :: Maybe Account -> Item -> IO ()
+  }

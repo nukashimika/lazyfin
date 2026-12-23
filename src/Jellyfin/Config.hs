@@ -9,6 +9,7 @@ module Jellyfin.Config
   , deviceId
   , loadPreferences
   , savePreferences
+  , writePrivate
   ) where
 
 import Control.Applicative ((<|>))

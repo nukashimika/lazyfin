@@ -81,7 +81,7 @@ data Control = CAudio | CSubtitles | CChapters
 
 data Setting
   = SAutoplay | SSubtitles | SAudioLanguage | SSubtitleLanguage | SSpeed | SAudioDelay | SBitrate
-  | STheme | SAscii | SSignOut
+  | STheme | SAscii | SReloadPlugins | SSignOut
   deriving stock (Eq, Show)
 
 data Row
@@ -97,6 +97,7 @@ data Row
   | DeviceRow RemoteSession
   | ControlRow Control
   | SettingRow Setting
+  | PluginRow PluginInfo
   | InfoRow Text Text -- ^ label and value; nothing to do with it
   deriving stock (Eq, Show)
 
@@ -170,6 +171,7 @@ rowKey = \case
   InfoRow _ _ -> Nothing
   ControlRow c -> Just ("control" <> tshow c)
   SettingRow c -> Just ("setting" <> tshow c)
+  PluginRow p -> Just ("plugin" <> pluginName p)
   ItemRow i -> Just (ident (itemId i))
   NavRow t _ -> Just t
   PlayRow s -> Just ("play" <> tshow s)
@@ -303,13 +305,14 @@ nowRows active queued at =
               <> [QueueRow n i (n == at) | (n, i) <- zip [0 ..] queued]
        )
 
-settingRows :: Capabilities -> Maybe Account -> [Row]
-settingRows c account =
+settingRows :: Capabilities -> Maybe Account -> [PluginInfo] -> [Row]
+settingRows c account plugins =
   concat
     [ [Heading "Playback", SettingRow SAutoplay, SettingRow SSpeed, SettingRow SAudioDelay]
     , [SettingRow SBitrate | canTranscode c]
     , [Gap, Heading "Language", SettingRow SAudioLanguage, SettingRow SSubtitles, SettingRow SSubtitleLanguage]
     , [Gap, Heading "Display", SettingRow STheme, SettingRow SAscii]
+    , if null plugins then [] else [Gap, Heading "Plugins"] <> map PluginRow plugins <> [SettingRow SReloadPlugins]
     , [Gap, Heading "Account"]
     , concat [[InfoRow "User" (accountUser a), InfoRow "Server" (accountServer a)] | Just a <- [account]]
     , [InfoRow "Server version" (serverVersion c) | serverVersion c /= ""]
