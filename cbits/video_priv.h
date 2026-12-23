@@ -40,6 +40,7 @@ void lf_subs_draw(lf_subs *s, int slot, double seconds, uint8_t *rgb, int width,
 /* See lf_subtitle_next and lf_subtitle_replace; `now` in seconds. */
 int lf_subs_next(lf_subs *s, int slot, double now, double ahead, lf_line *out);
 void lf_subs_replace(lf_subs *s, int slot, int index, const char *text);
+int lf_subs_current(lf_subs *s, int slot, lf_line *out);
 
 struct lf_engine {
   /* Fixed by lf_open. */

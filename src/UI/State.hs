@@ -21,7 +21,7 @@ import UI.Model
 
 data Name
   = ServerField | UserField | PasswordField | SignInButton | QuickButton | FoundEntry Int
-  | PromptField | SearchField | RowCursor | MenuCursor
+  | PromptField | SearchField | RowCursor | MenuCursor | WordCursor
   deriving stock (Eq, Ord, Show)
 
 type M = EventM Name St
@@ -128,6 +128,10 @@ data Prompt = Prompt
   , prSecret :: Bool -- ^ masked
   }
 
+-- | The word under the cursor of an overlay, and where a range was begun.
+data Pick = Pick {pickOf :: (Text, Int), pickAt :: Int, pickFrom :: Maybe Int}
+  deriving stock (Eq, Show)
+
 data Notice = Info Text | Problem Text
   deriving stock (Eq, Show)
 
@@ -160,6 +164,8 @@ data St = St
   , prefs :: Prefs
   , themes :: [PluginTheme] -- ^ what plugins offer
   , pluginKeys :: [(Char, Text, Text)] -- ^ key, plugin, command
+  , overlays :: [Overlay] -- ^ what plugins want on screen
+  , picking :: Maybe Pick -- ^ choosing words of an overlay
   , caps :: Capabilities
   , listener :: Maybe ThreadId -- ^ receives remote control
   , noColor :: Bool
@@ -199,7 +205,7 @@ initialState :: St
 initialState =
   St
     { screen = Connecting, account = Nothing, views = [], prompt = Nothing, menu = Nothing, help = Nothing
-    , notice = Nothing, playing = Nothing, queue = Nothing, prefs = defaultPrefs, themes = [], pluginKeys = [], caps = noCapabilities
+    , notice = Nothing, playing = Nothing, queue = Nothing, prefs = defaultPrefs, themes = [], pluginKeys = [], overlays = [], picking = Nothing, caps = noCapabilities
     , listener = Nothing, noColor = False, zone = utc, nextId = 0
     , dest = DHome, stash = [], libs = [], focus = FMain, sideAt = 0, cameFrom = DHome
     , searchEd = editorText SearchField (Just 1) "", searchGen = 0, termSize = (80, 24)
@@ -242,6 +248,7 @@ signedOut st =
     , prompt = Nothing
     , menu = Nothing
     , help = Nothing
+    , picking = Nothing
     , notice = Nothing
     , playing = Nothing
     , queue = Nothing

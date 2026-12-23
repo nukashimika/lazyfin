@@ -51,6 +51,7 @@ fake state calls =
         pure (if stopped then NoMore else Picture (Poster 2 1 (BS.replicate 6 0))),
       engineSound = pure (),
       engineFilter = pure (),
+      engineLine = pure Nothing,
       engineStop = note "stop",
       engineClose = note "close"
     }
@@ -112,6 +113,19 @@ spec = describe "Playback.Native" $ do
     map lineStart lines_ `shouldSatisfy` all (> 0)
     lines_ `shouldSatisfy` all (\l -> lineEnd l > lineStart l && not (T.null (lineText l)) && not (T.any (== '{') (lineText l)))
     map lineStart lines_ `shouldBe` nub (map lineStart lines_)
+
+  it "says which subtitle text is on screen, and when it goes" $ fixture "sync.mkv" $ \file -> do
+    seen <- newIORef []
+    let output = Sink (pure (320, 180)) (\_ -> pure ()) (pure ())
+        cfg = defaultNativeConfig {sink = Just output, hardwareDecode = False, nullAudio = True}
+        subtitle = ExternalSubtitle (fromString "/tmp/lazyfin-engine-fixtures/external.srt") "Text" (Just "eng")
+    player <- startNativeWith cfg request {playUrl = fromString file, playStart = 0, playSubtitles = [subtitle], playSubtitleTrack = Just 1} $ \case
+      SubtitleShown line -> modifyIORef' seen (<> [fmap lineText line])
+      _ -> pure ()
+    threadDelay 4000000
+    playerCommand player Quit
+    timeout 5000000 (playerWait player) >>= (`shouldSatisfy` isJust)
+    readIORef seen `shouldReturn` [Just "English line 0", Nothing]
 
   it "says nothing about media that never played" $ do
     r <- start Nothing playing {snapPhase = Opening, snapPosition = 0}

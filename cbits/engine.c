@@ -992,6 +992,14 @@ int lf_subtitle_next(lf_engine *e, double ahead, lf_line *out) {
   return 1;
 }
 
+int lf_subtitle_current(lf_engine *e, lf_line *out) {
+  lock(e);
+  lf_subs *subs = e->subs;
+  int subtitle = e->subtitle;
+  unlock(e);
+  return subs && subtitle > 0 && lf_subs_current(subs, subtitle - 1, out);
+}
+
 void lf_subtitle_replace(lf_engine *e, int track, int index, const char *text) {
   lock(e);
   lf_subs *subs = e->subs;

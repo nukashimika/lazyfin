@@ -87,6 +87,15 @@ spec = do
     removeFile out
     sent `shouldSatisfy` B.isInfixOf "c=36,r=10"
 
+  it "moves the picture beneath cell backgrounds only when asked" $ do
+    screen <- newScreen (Info 8 16 True True)
+    let out = "/tmp/lazyfin-graphics-spec-under"
+        sent act = writeFile out "" >> writingTo out act >> B.readFile out <* removeFile out
+    writingTo "/dev/null" (setVideo screen (Just (Rect 0 0 40 10)))
+    sent (showFrame screen (Frame 320 180 False "AAAA")) >>= (`shouldSatisfy` B.isInfixOf "z=-1,")
+    sent (setBeneath screen True) >>= (`shouldSatisfy` B.isInfixOf "z=-1073741825")
+    sent (setBeneath screen True) `shouldReturn` ""
+
   it "sweeps away what a killed Lazyfin left, and nothing else" $ do
     pid <- show <$> getProcessID
     let dir = "/tmp/lazyfin-sweep-spec-" <> pid

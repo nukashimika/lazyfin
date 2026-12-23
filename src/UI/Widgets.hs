@@ -1,7 +1,7 @@
 -- | Drawing primitives of the design system: text, lines, posters, dialogs.
 module UI.Widgets
   ( Look (..), look, tidy, label, padTo, fit, wrap, keepEnd
-  , rowLine, Emphasis (..), bar, headBar, bigCode, framed, keyHints, artImage, imageCells, placeholder, dialog, message
+  , rowLine, Emphasis (..), bar, headBar, bigCode, framed, keyHints, artImage, imageCells, imageCellsOn, placeholder, dialog, message
   ) where
 
 import Brick
@@ -147,9 +147,13 @@ artImage w h (Poster pw ph rgb) = raw (V.translateX left (V.vertCat (top' : map 
 
 -- | An image the terminal already holds, as cells that stand for it.
 imageCells :: Int -> Int -> Int -> Widget n
-imageCells w h ident = raw (V.vertCat (map (V.text' attr) (placeholderRows w h)))
+imageCells = imageCellsOn V.defAttr
+
+-- | The same with a background of its own, for margins the image leaves.
+imageCellsOn :: V.Attr -> Int -> Int -> Int -> Widget n
+imageCellsOn base w h ident = raw (V.vertCat (map (V.text' attr) (placeholderRows w h)))
   where
-    attr = V.withForeColor V.defAttr (V.linearColor (byte 16) (byte 8) (byte 0))
+    attr = V.withForeColor base (V.linearColor (byte 16) (byte 8) (byte 0))
     byte s = (ident `div` (2 ^ (s :: Int))) `mod` 256
 
 -- | Where a poster would be: a surface box with the first letter.

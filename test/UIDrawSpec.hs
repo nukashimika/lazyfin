@@ -19,6 +19,7 @@ import UI.Content (panelOverflow)
 import UI.Draw
 import UI.Layout (layout, posterSlots, videoRect)
 import UI.Model
+import UI.Overlay
 import UI.State
 import UI.Theme
 import UIFixtures
@@ -164,6 +165,48 @@ spec = do
     let film missing = Playing 1 partial Nothing Nothing Nothing [] defaultOptions missing
         top missing = rTop <$> videoRect st{termSize = (80, 20), playing = Just (film missing), cinema = True}
     (top False, top True) `shouldBe` (Just 0, Just 1)
+
+  it "lays overlays over pages and video, solid, inside the space above the bars" $ do
+    let note at text = Overlay text Nothing 10 at Nothing
+        over = st{overlays = [note (LT, GT) "First\nSecond  line", note (LT, GT) "Stacked", note (GT, LT) "Low"]}
+        film = Playing 1 partial Nothing Nothing Nothing [] defaultOptions False
+        rows s = lines (render (80, 20) s)
+        found what = map fst . filter ((what `isInfixOf`) . snd) . zip [0 :: Int ..] . rows
+    mapM_ (\s -> (found "First" s, found "Second  line" s, found "Stacked" s) `shouldBe` ([0], [1], [3])) [over, over{playing = Just film, cinema = True}]
+    -- Above the key bar, and above the video controls.
+    found "Low" over `shouldBe` [18]
+    found "Low" over{playing = Just film, cinema = True} `shouldBe` [17]
+    map (drop 66) (take 1 (rows over)) `shouldBe` [" First        "]
+    -- What is not covered is left as it was.
+    concat (take 1 (rows over)) `shouldContain` "Home"
+    render (20, 5) over `shouldContain` "First"
+
+  it "draws only an overlay's text without images" $ do
+    let s = st{overlays = [Overlay "Words" (Just (ItemId "p")) 6 (LT, LT) Nothing, Overlay "" (Just (ItemId "p")) 6 (GT, GT) Nothing]}
+    posterSlots s{richColor = True} `shouldNotContain` [(ItemId "p", 8, 12)]
+    render (80, 20) s `shouldContain` "Words"
+    posterSlots s{richColor = True, cellPx = Just (8, 16), termSize = (80, 20)} `shouldContain` [(ItemId "p", 8, 12)]
+
+  it "moves through the words of selectable overlays, and picks a word or a range" $ do
+    let note text key = Overlay text Nothing 10 (LT, GT) key
+        over = st{overlays = [note "not these" Nothing, note "Hello,  there\nworld" (Just ("a", 1)), note "\26085\26412 go" (Just ("a", 2))]}
+        began = startPick over{termSize = (80, 20)}
+        word = fmap (\(_, _, t) -> t) . pickedWords
+        step n s = iterate (movePick 1) s !! n
+        ranged s = s{picking = (\p -> p{pickFrom = Just (pickAt p)}) <$> picking s}
+    render (80, 20) over `shouldContain` "Select text"
+    render (80, 20) st{overlays = [note "no" Nothing]} `shouldNotContain` "Select text"
+    map (word . (`step` began)) [0 .. 6] `shouldBe` map Just ["Hello,", "there", "world", "\26085", "\26412", "go", "Hello,"]
+    word (movePick (-1) began) `shouldBe` Just "go"
+    word (step 2 (ranged began)) `shouldBe` Just "Hello,  there world"
+    -- A range stays in its overlay.
+    word (step 3 (ranged began)) `shouldBe` Just "Hello,"
+    -- A word cut over two lines is still one.
+    let long = startPick st{termSize = (12, 20), overlays = [note "abcdefghijklmnop z" (Just ("a", 1))]}
+    map (word . (`step` long)) [0, 1] `shouldBe` map Just ["abcdefghijklmnop", "z"]
+    -- New text starts over; text that is gone ends it.
+    (picking (showOverlays [note "other words" (Just ("a", 1))] (step 1 began))) `shouldBe` Just (Pick ("a", 1) 0 Nothing)
+    picking (showOverlays [] began) `shouldBe` Nothing
 
   it "offers both ways to sign in" $ do
     let screen' = render (60, 20) initialState{screen = SignIn (newForm "http://host" "me" Nothing)}

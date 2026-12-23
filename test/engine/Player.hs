@@ -26,6 +26,7 @@ main = do
   player <- startNativeWith defaultNativeConfig {nullAudio = False} request $ \case
     Status s -> say ("status " <> show (statusPosition s) <> " " <> show (statusPaused s))
     AudioMissing missing -> say ("missing " <> show missing)
+    SubtitleShown _ -> pure ()
     Ended reason -> say ("ended " <> show reason) >> putMVar over ()
   -- Before anything sounds: the caller resumes once it has seen where the stream is.
   playerCommand player (SetPaused True)

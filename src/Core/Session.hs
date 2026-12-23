@@ -58,6 +58,7 @@ playItemEvery heartbeat backend start item options notify =
               Just old | due old previous now -> send ReportProgress now
               _ -> pure ()
           AudioMissing _ -> pure ()
+          SubtitleShown _ -> pure ()
           Ended _ -> do
             writeIORef over True
             readIORef latest >>= \case

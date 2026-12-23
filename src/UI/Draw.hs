@@ -9,6 +9,7 @@ import Data.List (elemIndex)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Graphics.Vty as V
 
 import qualified Core.Queue as Q
 import Core.Types
@@ -16,6 +17,7 @@ import UI.Content
 import UI.Keys
 import UI.Layout
 import UI.Model
+import UI.Overlay
 import UI.SignInView
 import UI.State
 import UI.Theme
@@ -27,6 +29,7 @@ cursor st locations = showCursorNamed focused locations
   where
     focused = case (screen st, prompt st, menu st) of
       (SignIn f, _, _) -> fFocus f
+      (_, Nothing, Nothing) | isJust (picking st), isNothing (help st) -> WordCursor
       (_, Just _, _) -> PromptField
       (_, _, Just _) -> MenuCursor
       _ | focus st == FSearch -> SearchField
@@ -41,8 +44,8 @@ layers st = case screen st of
   Connecting -> [message lk (fst (termSize st)) (snd (termSize st)) dim ("Connecting" <> gEllipsis (g lk)) [("q", "quit")]]
   SignIn f -> signInView lk (termSize st) f
   Browse
-    | cinema st, Just p <- playing st, isNothing (help st), isNothing (prompt st) -> [cinemaView st p]
-    | otherwise -> overlay <> [shell st]
+    | cinema st, Just p <- playing st, isNothing (help st), isNothing (prompt st) -> overlayLayers st <> [cinemaView st p]
+    | otherwise -> overlay <> overlayLayers st <> [shell st]
   where
     lk = look st
     overlay
@@ -142,8 +145,12 @@ nowBar st p = Widget Greedy Fixed $ do
 
 -- | Controls under the video; the cells above are left for the terminal to fill.
 cinemaView :: St -> Playing -> Widget Name
-cinemaView st p = vBox (banner st <> (fill ' ' : under))
+cinemaView st p = vBox (banner st <> (picture : under))
   where
+    -- Beneath cell backgrounds, video shows only through the terminal's own.
+    picture
+      | overVideo st = updateAttrMap (setDefaultAttr V.defAttr) (fill ' ')
+      | otherwise = fill ' '
     lk = look st
     (w, _) = termSize st
     under = case menu st of
@@ -169,10 +176,11 @@ cinemaView st p = vBox (banner st <> (fill ' ' : under))
     below = case notice st of
       Just (Problem t) -> withAttr bad (txt (fit lk (w - 2) (tidy lk ("! " <> t))))
       Just (Info t) -> txt (fit lk (w - 2) (tidy lk t))
-      Nothing -> keyHints lk (w - 2) videoKeys
+      Nothing -> keyHints lk (w - 2) (if isJust (picking st) then pickKeys else videoKeys)
     -- Dropped from the right when narrow, so the conventional volume arrows go last.
     videoKeys =
       [("space", "Pause"), ("\8592 \8594", "Seek")]
+        <> [("O", "Select text") | not (null (pickable st))]
         <> (if maybe False ((> 1) . length . Q.items) (queue st) then [("n p", "Skip"), ("Q", "Queue")] else [])
         <> [("a", "Audio"), ("c", "Subtitles"), ("esc", "Back"), ("f", "Hide"), ("\8593 \8595", "Volume")]
 
@@ -201,6 +209,9 @@ keyBar st = Widget Greedy Fixed $ do
   render . padLeftRight 1 $
     hBox [padRight Max left, if focus st == FSearch then emptyWidget else withAttr keycap (txt "?") <+> withAttr dim (txt " Keys")]
 
+pickKeys :: [(Text, Text)]
+pickKeys = [("tab", "Next"), ("v", "Range"), ("enter", "Pick"), ("esc", "Done")]
+
 -- | The few keys that act on what has focus.
 hints :: St -> [(Text, Text)]
 hints st
@@ -209,7 +220,8 @@ hints st
       found ->
         [("enter", "Choose")] <> [("/", "Search") | isJust found] <> [(T.singleton k, clean what) | (k, what, _) <- mKeys m]
           <> [("esc", maybe "Close" (\s -> if sQuery s == "" then "Close" else "Clear") found)]
-  | otherwise = take 6 $ watch <> case focus st of
+  | isJust (picking st), focus st /= FSearch = pickKeys
+  | otherwise = take 6 $ [("O", "Select text") | focus st /= FSearch, not (null (pickable st))] <> watch <> case focus st of
       FSearch -> [("enter", "Results"), ("esc", "Back")]
       FSide -> [("/", "Search")]
       FPanel -> [("j k", "Scroll"), ("esc", "Back")]
@@ -302,7 +314,7 @@ helpDialog st at = dialog lk "Keys" width shown'
     colWidth = (min 76 (w - 2) - 4) `div` columns
     width = min 76 (w - 2) - 2
     groups =
-      helpGroups (caps st)
+      [(t, [e | e@(k, _) <- es, k /= "O" || not (null (pickable st))]) | (t, es) <- helpGroups (caps st)]
         <> [("Plugins", [(T.singleton k, clean name) | (k, _, name) <- pluginKeys st]) | not (null (pluginKeys st))]
     -- Move and Browse, then Item on the left; Playback, Queue and General on the right.
     arranged

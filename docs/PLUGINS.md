@@ -23,6 +23,7 @@ episode's are not its series').
 | `end` | `position`, `reason`: `finished`, `stopped` or `failed` |
 | `track` | `audio`, `subtitle`: the selected ids, `nil` when off |
 | `speed` | `speed` |
+| `subtitle` (the text on screen changed) | `text`, `start`, `end`; none of them when the text goes. Text subtitles in Lazyfin's own player only |
 | `volume` | `volume` (0 when muted) |
 | `chapter` (the server's chapters) | `chapter` (from 1), `chapter_name` |
 | `select` (the selection has rested for half a second) | the item fields above; `title` is its name |
@@ -46,13 +47,14 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.secret(name)` | A value the user sets in Settings, such as an API key; `nil` until then. Asking lists the name there |
 | `lazyfin.after(seconds, fn)`, `every(seconds, fn)`, `cancel(id)` | Timers, in seconds |
 | `lazyfin.json.encode(value)`, `decode(text)` | To and from JSON; `nil` and a message on failure. A table counting from 1 is an array, any other (an empty one too) an object; JSON `null` decodes to `nil` |
-| `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`; `nil` if nothing |
+| `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`, and `subtitle_line` while subtitle text is on screen; `nil` if nothing |
 | `lazyfin.library.search(text)`, `resume()`, `next_up()`, `latest()`, `children(id)` | Items: the event fields plus `position`, `duration`, `watched`, `favorite` |
 | `lazyfin.library.libraries()`, `item(id)` | The libraries (`id`, `name`, `kind`); one item |
 | `lazyfin.library.set_watched(id, on)`, `set_favorite(id, on)` | Changes them on the server |
 | `lazyfin.play(id)` | Plays an item, from where it was left |
 | `lazyfin.player.next()`, `previous()` | Steps through the queue |
 | `lazyfin.queue.add(id)`, `play_next(id)`, `list()` | Queues an item; `list()` gives `items` and `current` (counted from 1) |
+| `lazyfin.overlay(spec)` | Puts a box over pages and video (see below) |
 | `lazyfin.command(name, fn, key)` | Something you start: listed under the plugin in Settings, and, with a key Lazyfin does not use, on that key and in `?` |
 | `lazyfin.list(title, {items, show, open, actions})` | A list, narrowed with `/`; `actions = { d = {"Remove", fn} }` adds a key. A row from `show` may have `detail` and `poster` (an item id), shown beside the list on terminals with graphics |
 | `lazyfin.prompt(label, fn, {secret = true})`, `confirm(question, fn)` | A line of text; yes or no |
@@ -62,6 +64,44 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.filter("subtitle.line", fn)` | Rewrites [subtitle lines](#rewriting-subtitle-lines) before they show |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
+
+An overlay is what to show and where; Lazyfin draws it, and draws it again when the window changes size.
+
+```lua
+local o = lazyfin.overlay({ text = "Ends at 22:40", at = "top-right" })
+o:update({ text = "Ends at 22:45" })   -- the whole spec again, not only what changed
+o:remove()
+```
+
+`text` may have several lines; long ones wrap. `poster` is a library item's id and `height` its size in lines
+(10 unless given); it needs a terminal that shows real images, elsewhere the text shows alone. `at` is `top-left`, `top`,
+`top-right` (unless given), `left`, `center`, `right`, `bottom-left`, `bottom` or `bottom-right`; overlays in the same
+place stack. A spec with neither `text` nor `poster` hides the overlay until an `update` gives it one. Overlays stay
+until removed, or the plugin is turned off; they take no keys (but see below), sit under Lazyfin's own menus and dialogs, and are not
+shown over video in its own window.
+
+With `select`, the words of an overlay can be picked:
+
+```lua
+lazyfin.overlay({ text = line, at = "bottom", select = function(text, first, last) look_up(text) end })
+```
+
+`O` begins, Tab and Shift-Tab move from word to word, `v` marks the start of a range, Enter calls the function with
+the words picked and their numbers (from 1), and Esc ends it. Other keys keep working, so space still pauses. A range
+stays within one overlay. In Chinese and Japanese text each character is picked like a word. When an update changes
+the text, the cursor goes back to its start; when no such text is left, picking ends.
+
+To pick from the subtitles, show each line as it comes and keep the last one up between lines:
+
+```lua
+local line
+lazyfin.on("subtitle", function(e)
+  if not e.text then return end
+  local spec = { text = e.text, at = "bottom", select = function(text) lazyfin.notify(text) end }
+  if line then line:update(spec) else line = lazyfin.overlay(spec) end
+end)
+lazyfin.on("end", function() if line then line:remove() line = nil end end)
+```
 
 A theme's `colours` name what they are for: `text` (the ground, usually with `bg`), `accent`, `dim`, `strong`,
 `bad`, `alarm`, `rule`, `sel` (the cursor), `held`, `field`, `fieldOn`, `keycap`, `surface`. Each is `"#rrggbb"`
@@ -136,7 +176,7 @@ playback starts or after a seek. `text` has no markup; a changed line keeps what
 of it, and loses italics or colour within it. Text subtitles only, in Lazyfin's own player: not mpv, not
 picture subtitles (PGS, DVD, DVB).
 
-## Design rule for screens (not built)
+## Design rule for screens
 
 A plugin says what a screen shows and what can be done on it. Lazyfin keeps the cursor, scrolling, search,
 resizing, redraws and key help.
@@ -195,13 +235,13 @@ cannot be written this way.
 - [x] Poster of the highlighted row in plugin lists
 - [x] Keys and commands, shown in `?`
 - [ ] Menu entries on items
-- [ ] Overlays of text and images over menus and video, drawn by Lazyfin:
+- [x] Overlays of text and images over menus and video, drawn by Lazyfin:
   - [x] test that they layer cleanly over video (they do; video must be drawn below text backgrounds)
-  - [ ] they take no keyboard input unless the plugin marks text selectable
-  - [ ] selectable text: a key enters, Tab and Shift-Tab move, Enter picks (also a range), Esc leaves; Esc and quit stay Lazyfin's
-  - [ ] the current subtitle line as text a plugin can show this way
-  - [ ] without graphics, text only
-  - [ ] redrawn on resize without asking the plugin
+  - [x] they take no keyboard input unless the plugin marks text selectable
+  - [x] selectable text: a key enters, Tab and Shift-Tab move, Enter picks (also a range), Esc leaves; Esc and quit stay Lazyfin's
+  - [x] the current subtitle line as text a plugin can show this way
+  - [x] without graphics, text only
+  - [x] redrawn on resize without asking the plugin
 - [x] Library: search, browse, next up, play, mark watched
 - [x] JSON
 - [x] Secret settings

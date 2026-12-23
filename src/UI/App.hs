@@ -31,6 +31,7 @@ import UI.Keys
 import UI.Layout
 import UI.Menus
 import UI.Model
+import UI.Overlay
 import UI.Play
 import UI.SignIn
 import UI.State
@@ -48,8 +49,8 @@ runUI screen' inside be hooks player = do
   void . forkIO . forever $ threadDelay 5_000_000 >> post env (Msg (refresh env))
   saved <- loadPrefs be
   watchOffers hooks . post env . Msg $ do
-    (found, bound) <- liftIO ((,) <$> listThemes hooks <*> commandKeys hooks)
-    modify $ \st -> st{themes = found, pluginKeys = bound}
+    (found, bound, over) <- liftIO ((,,) <$> listThemes hooks <*> commandKeys hooks <*> listOverlays hooks)
+    modify $ \st -> (showOverlays over st){themes = found, pluginKeys = bound}
   colourless <- maybe False (not . null) <$> lookupEnv "NO_COLOR"
   colorterm <- lookupEnv "COLORTERM"
   term <- lookupEnv "TERM"
@@ -91,13 +92,16 @@ handle env e = do
       background env (threadDelay 4_000_000) $ \() -> modify $ \st -> if notice st == after then st{notice = Nothing} else st
     _ -> pure ()
   modify $ \st -> onTop (\v -> v{vOffset = offsetFor st v}) st
+  modify settlePick
   -- A resize or a new selection can take the panel away from under the cursor.
   modify $ \st -> if focus st == FPanel && FPanel `notElem` regions st then st{focus = FMain} else st
   wantPosters env
   noteSelection env
   noteQueue env
   -- Said after every event, so the video can never outlive the view that shows it.
-  forM_ (graphics env) $ \g -> gets videoRect >>= liftIO . Graphics.setVideo g
+  forM_ (graphics env) $ \g -> do
+    gets overVideo >>= liftIO . Graphics.setBeneath g
+    gets videoRect >>= liftIO . Graphics.setVideo g
 
 noteQueue :: Env -> M ()
 noteQueue env = do
@@ -143,6 +147,7 @@ dispatch env = \case
             (Just m, _) -> menuKey m k
             (_, Just at) -> helpKey at k
             _
+              | Just p <- picking st, cinema st || focus st /= FSearch, Just go <- pickKey env p k -> go
               | cinema st -> cinemaKey env k mods
               | focus st == FSearch -> searchKey env e
               | V.KChar c <- k, null mods, isDigit c, c /= '0' ->
@@ -151,6 +156,22 @@ dispatch env = \case
                   put st{notice = Nothing}
                   maybe (pluginKey env k mods) (act env) (lookupAction k mods)
       _ -> pure ()
+
+-- | The keys selecting text takes; every other does what it did before.
+pickKey :: Env -> Pick -> V.Key -> Maybe (M ())
+pickKey env p = \case
+  V.KChar '\t' -> Just (modify (movePick 1))
+  V.KBackTab -> Just (modify (movePick (-1)))
+  V.KChar 'v' -> set p{pickFrom = maybe (Just (pickAt p)) (const Nothing) (pickFrom p)}
+  V.KEsc -> Just (modify $ \st -> st{picking = Nothing})
+  V.KEnter -> Just $ do
+    st <- get
+    forM_ (pickedWords st) $ \(from, to, text) -> do
+      put st{picking = Just p{pickFrom = Nothing}}
+      background env (pickedText (plugins env) (pickOf p) from to text) (\() -> pure ())
+  _ -> Nothing
+  where
+    set new = Just (modify $ \st -> st{picking = Just new})
 
 -- | A key Lazyfin has no use for may start a plugin's command.
 pluginKey :: Env -> V.Key -> [V.Modifier] -> M ()
@@ -363,6 +384,7 @@ act env action = do
     SortMenu -> sortMenu env
     FilterMenu -> filterMenu env 0
     Help -> modify $ \s -> s{help = Just 0}
+    SelectText -> modify startPick
     PlayResume -> unless (focus st == FSide) (playSelected env False)
     PlayStart -> unless (focus st == FSide) (playSelected env True)
     Favorite -> forM_ item $ \i -> do

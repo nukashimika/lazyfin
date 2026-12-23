@@ -103,6 +103,12 @@ static void rewriting(lf_config c) {
   CHECK(effect(e, 7, 2, first) > 200, "external line shows");
   lf_subtitle_replace(e, line.track, line.index, "");
   CHECK(effect(e, 7, 2, rgb) > 200, "too late, yet changed while on screen");
+  CHECK(effect(e, 7, 2, rgb) > 200 && lf_subtitle_current(e, &line) == 1 && fabs(line.start - 1) < 0.1 && line.text[0],
+        "no text for the line on screen");
+  effect(e, 7, 3.5, rgb);
+  CHECK(lf_subtitle_current(e, &line) == 0, "text after the line ended: %s", line.text);
+  lf_select_track(e, LF_SUBTITLE, 0);
+  CHECK(lf_subtitle_current(e, &line) == 0, "text with subtitles off");
   effect(e, 6, 2, rgb); /* its first line is up, never handed out */
   CHECK(lf_subtitle_next(e, 10, &line) == 1 && line.start > 3, "a line on screen was handed out: %f", line.start);
   lf_close(e);

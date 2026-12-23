@@ -16,7 +16,7 @@ data Action
   | VolumeDown | VolumeUp | Mute
   | ShowQueue | Remove | Shuffle
   | Devices | Settings | Theme | SignOut | QuitApp
-  | FocusNext | FocusPrev | ToggleView
+  | FocusNext | FocusPrev | ToggleView | SelectText
   deriving stock (Eq, Show, Enum, Bounded)
 
 data Binding = Binding
@@ -64,6 +64,7 @@ groups =
       , bind [key V.KBackTab, (V.KBackTab, [V.MShift])] "S-tab" "previous panel" FocusPrev
       , bind [] "1-9" "sidebar entry" FocusNext
       , bind [plain 'v'] "v" "posters or list, watch" ToggleView
+      , bind [plain 'O'] "O" "select text" SelectText
       , bind [plain 'H'] "H" "home" Home
       , bind [plain '/'] "/" "search" Search
       , bind [plain 'i'] "i" "details" ShowDetails
@@ -172,4 +173,4 @@ cinemaAction k mods = case k of
   where
     allowed =
       [ Pause, SeekBack, SeekForward, SeekBackFar, SeekForwardFar, Next, Previous, Stop, AudioMenu, SubtitleToggle, SubtitleMenu
-      , SpeedMenu, Slower, Faster, ChapterBack, ChapterForward, ChapterMenu, VolumeDown, VolumeUp, Mute, Help, ShowQueue ]
+      , SpeedMenu, Slower, Faster, ChapterBack, ChapterForward, ChapterMenu, VolumeDown, VolumeUp, Mute, Help, ShowQueue, SelectText ]

@@ -25,7 +25,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAsciiLower, isAsciiUpper, isControl, isDigit, isHexDigit)
 import Data.Foldable (for_)
 import Data.IORef
-import Data.List (nubBy, sort, sortOn)
+import Data.List (nubBy, sort, sortOn, stripPrefix)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
@@ -80,9 +80,10 @@ data Host = Host
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
   , commands :: IORef [(Text, Text, Maybe Char)] -- ^ plugin, command, its key
   , offeredThemes :: IORef [(Text, PluginTheme)] -- ^ by plugin
-  , repaint :: IORef (IO ()) -- ^ tells the interface that themes or keys changed
+  , repaint :: IORef (IO ()) -- ^ tells the interface that themes, keys or overlays changed
   , filtering :: IORef [Text] -- ^ the plugins that rewrite subtitle lines
   , rewrites :: IORef (Int, Map.Map Int (Text, MVar (Maybe Text))) -- ^ lines out with a plugin, by number
+  , shownOverlays :: IORef [((Text, Int), Overlay)] -- ^ by plugin and its number for it
   }
 
 -- | A plugin file, and its process unless it is disabled.
@@ -104,7 +105,7 @@ loadPlugins program args dir = do
   host <-
     Host dir net (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
-      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty)
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty) <*> newIORef []
   scan host >>= writeIORef (loaded host)
   pure host
 
@@ -156,10 +157,8 @@ asked' = withObject "ui" $ \o ->
   where
     line = \case
       [label] -> (label, "", Nothing)
-      label : extra : more -> (label, extra, listToMaybe [ItemId i | i <- more, plain i])
+      label : extra : more -> (label, extra, listToMaybe [ItemId i | i <- more, plainId i])
       [] -> ("", "", Nothing)
-    -- It becomes part of a request's path.
-    plain i = not (T.null i) && T.all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c || c == '-') i
     keyed named = [(k, label) | (key, label) <- named, Just (k, "") <- [T.uncons key]]
 
 eventMessage :: Text -> [Pair] -> Value
@@ -205,7 +204,45 @@ retheme host f = atomicModifyIORef' (offeredThemes host) ((,()) . f) >> join (re
 withdraw :: Host -> (Text -> Bool) -> IO ()
 withdraw host gone = do
   atomicModifyIORef' (commands host) ((,()) . filter (\(p, _, _) -> not (gone p)))
+  atomicModifyIORef' (shownOverlays host) ((,()) . filter (not . gone . fst . fst))
   retheme host (filter (not . gone . fst))
+
+-- | Put up, change in place or (Nothing) take down one overlay.
+reoverlay :: Host -> (Text, Int) -> Maybe Overlay -> IO ()
+reoverlay host key new = do
+  changed <- atomicModifyIORef' (shownOverlays host) $ \old ->
+    let next = case new of
+          Just o
+            | key `elem` map fst old -> [(k, if k == key then o else v) | (k, v) <- old]
+            | otherwise -> old ++ [(key, o)]
+          Nothing -> filter ((/= key) . fst) old
+     in (next, next /= old)
+  when changed $ join (readIORef (repaint host))
+
+-- | An overlay as the prelude words it; one with nothing to show is taken down.
+overlaid :: Text -> Value -> Parser (Int, Maybe Overlay)
+overlaid plugin = withObject "overlay" $ \o -> do
+  number <- o .: "id"
+  picks <- o .:? "select" .!= False
+  text <- o .:? "text" .!= ""
+  poster <- o .:? "poster"
+  -- It goes into a request's path, sent with the token.
+  unless (all plainId poster) $ fail "no such item"
+  rows <- o .:? "height" .!= 10
+  when (rows < 1) $ fail "an overlay's height is at least 1"
+  at <- o .:? "at" .!= "top-right"
+  place <- maybe (fail ("no such place: " <> T.unpack at)) pure (lookup at places)
+  pure (number, if T.null text && isNothing poster then Nothing else Just (Overlay text (ItemId <$> poster) rows place ((plugin, number) <$ guard picks)))
+  where
+    places =
+      [ (name', (down, across))
+      | (down, row) <- [(LT, ["top-left", "top", "top-right"]), (EQ, ["left", "center", "right"]), (GT, ["bottom-left", "bottom", "bottom-right"])]
+      , (across, name') <- zip [LT, EQ, GT] row
+      ]
+
+-- | An id that cannot steer the request it becomes part of.
+plainId :: Text -> Bool
+plainId i = not (T.null i) && T.all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c || c == '-') i
 
 -- | Keys of the plugins that are running; of two claiming one, the first by name has it.
 keysNow :: Host -> IO [(Char, Text, Text)]
@@ -358,6 +395,9 @@ interfaceHooks host =
     , listThemes = nubBy (\a b -> themeName a == themeName b) . map snd <$> readIORef (offeredThemes host)
     , commandKeys = keysNow host
     , watchOffers = \changed -> writeIORef (repaint host) changed >> changed
+    , listOverlays = map snd <$> readIORef (shownOverlays host)
+    , pickedText = \(plugin, number) from to text ->
+        tellPlugin host plugin "picked" ["id" .= number, "first" .= (from + 1), "last" .= (to + 1), "text" .= text]
     , setSecret = storeSecret host
     , approveSites = storeApproval host
     , itemSelected = browsed "select"
@@ -382,7 +422,12 @@ serve host plugin program args broken inbox =
     Left (e :: IOException) -> off (T.pack (show e))
     Right () -> pure ()
   where
-    off why = writeIORef broken True >> unanswered host plugin >> join (readIORef (repaint host)) >> notify host ("Plugin " <> plugin <> " is off: " <> why)
+    off why = do
+      writeIORef broken True
+      unanswered host plugin
+      atomicModifyIORef' (shownOverlays host) ((,()) . filter ((/= plugin) . fst . fst))
+      join (readIORef (repaint host))
+      notify host ("Plugin " <> plugin <> " is off: " <> why)
     live = withFile "/dev/null" WriteMode $ \nowhere -> do
       -- A group of its own: a closing terminal must not end it before it hears "quit".
       (Just to, Just from, _, child) <-
@@ -438,6 +483,10 @@ serve host plugin program args broken inbox =
         (_, out) <- readIORef (rewrites host)
         for_ (Map.lookup ident out) $ \(asked, box) ->
           when (asked == plugin) (void (tryPutMVar box (field said "text")))
+      for_ (field said "overlay" >>= decodeStrict . encodeUtf8) $ \raw ->
+        case parseEither (overlaid plugin) raw of
+          Left why -> notify host ("Plugin " <> plugin <> ": " <> T.pack (fromMaybe why (stripPrefix "Error in $: " why)))
+          Right (number, o) -> reoverlay host (plugin, number) o
       for_ (field said "register") $ \c -> offer host plugin c (field said "key")
       for_ (field said "ui" >>= decodeStrict . encodeUtf8 >>= parseMaybe asked') $ \(ident, what) ->
         readIORef (signedIn host) >>= mapM_ (\(_, emit) -> emit (IncomingAsk plugin ident what))
@@ -512,7 +561,7 @@ Nothing here carries an address or the token.
 libraryCall :: Backend -> (Incoming -> IO ()) -> Text -> IO (Either Text Value)
 libraryCall backend emit question = case verb of
   -- An id goes into a request's path, sent with the token: nothing that could steer it.
-  _ | verb `elem` aboutOne, T.null about || T.any (\c -> not (isAsciiLower c || isAsciiUpper c || isDigit c || c == '-')) about -> pure (Left "no such item")
+  _ | verb `elem` aboutOne, not (plainId about) -> pure (Left "no such item")
   "search" -> items (searchItems backend about)
   "resume" -> items (resumeItems backend)
   "next_up" -> items (nextUp backend)
@@ -611,6 +660,7 @@ hookPlayer host begin request emit = do
   -- Position, and pause, as last reported: at most one "progress" a second.
   seen <- newIORef (playStart request, False, Nothing :: Maybe Double)
   previous <- newIORef Nothing
+  onScreen <- newIORef Nothing
   known <- readIORef (prepared host)
   let item = ("title" .= playTitle request) : concat [fields | Just (url, fields) <- [known], url == playUrl request]
       send :: Text -> [Pair] -> IO ()
@@ -635,7 +685,8 @@ hookPlayer host begin request emit = do
                 paused = statusPaused s
                 fields = ["position" .= at, "paused" .= paused] ++ ["duration" .= d | Just d <- [statusDuration s]]
                 due = maybe True ((>= 1) . abs . subtract at) told
-            writeIORef (playback host) (Just (item ++ fields ++ detail s))
+            said <- readIORef onScreen
+            writeIORef (playback host) (Just (item ++ fields ++ detail s ++ subtitled said))
             when (paused /= wasPaused) $ send (if paused then "pause" else "resume") fields
             when due $ send "progress" fields
             atomicModifyIORef' previous (Just s,) >>= mapM_ (`changes` s)
@@ -646,7 +697,14 @@ hookPlayer host begin request emit = do
             writeIORef (playback host) Nothing
             send "end" ["position" .= at, "reason" .= word reason]
           AudioMissing _ -> pure ()
+          SubtitleShown line -> do
+            writeIORef onScreen line
+            modifyIORef' (playback host) (fmap ((++ subtitled line) . filter ((/= "subtitle_line") . fst)))
+            send "subtitle" $ case line of
+              Nothing -> []
+              Just l -> ["text" .= lineText l, "start" .= lineStart l, "end" .= lineEnd l]
         emit event
+      subtitled line = ["subtitle_line" .= lineText l | Just l <- [line]]
       word :: EndReason -> Text
       word = \case
         Finished -> "finished"
@@ -866,6 +924,7 @@ setUp stored ask moving = do
     case map (fmap (decodeUtf8Lenient . B.take 100)) given of
       [Just c, key] -> Lua.liftIO (tell (["register" .= c] ++ ["key" .= k | Just k <- [key]]))
       _ -> pure ()
+  register "__overlay" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["overlay" .= decodeUtf8Lenient raw]))
   register "__theme" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["theme" .= decodeUtf8Lenient raw]))
   register "__filter" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["filter" .= decodeUtf8Lenient raw]))
   register "__filtered" $ do
@@ -948,7 +1007,7 @@ setUp stored ask moving = do
 prelude :: B.ByteString
 prelude =
   "local handlers = { start = {}, progress = {}, pause = {}, resume = {}, ['end'] = {}, select = {}, open = {},\n\
-  \  track = {}, speed = {}, volume = {}, chapter = {}, launch = {}, quit = {} }\n\
+  \  track = {}, speed = {}, volume = {}, chapter = {}, launch = {}, quit = {}, subtitle = {} }\n\
   \local timers, last = {}, 0\n\
   \local start, store_get, store_set, store_all = __timer, __store_get, __store_set, __store_all\n\
   \local function timer(seconds, fn, again)\n\
@@ -1022,6 +1081,23 @@ prelude =
   \function lazyfin.confirm(question, done)\n\
   \  lazyfin.list(question, { items = { 'Yes', 'No' }, open = function(answer) done(answer == 'Yes') end })\n\
   \end\n\
+  \local put, overlays, picks = __overlay, 0, {}\n\
+  \function lazyfin.overlay(spec)\n\
+  \  overlays = overlays + 1\n\
+  \  local id, live = overlays, true\n\
+  \  local function set(s)\n\
+  \    if type(s) ~= 'table' then error('an overlay is a table', 3) end\n\
+  \    if s.select ~= nil and type(s.select) ~= 'function' then error('select takes a function', 3) end\n\
+  \    picks[id] = s.select\n\
+  \    put(assert(encode({ id = id, text = s.text and tostring(s.text), poster = s.poster, height = s.height, at = s.at,\n\
+  \      select = s.select ~= nil })))\n\
+  \  end\n\
+  \  set(spec)\n\
+  \  return {\n\
+  \    update = function(_, s) if live then set(s) end end,\n\
+  \    remove = function() live, picks[id] = false, nil put(encode({ id = id })) end,\n\
+  \  }\n\
+  \end\n\
   \function lazyfin.command(name, fn, key)\n\
   \  commands[name] = fn\n\
   \  offer(name, key)\n\
@@ -1042,6 +1118,10 @@ prelude =
   \      if type(out) == 'string' then text = out end\n\
   \    end\n\
   \    return filtered(data.id, text)\n\
+  \  end\n\
+  \  if event == 'picked' then\n\
+  \    if picks[data.id] then return picks[data.id](data.text, data.first, data.last) end\n\
+  \    return\n\
   \  end\n\
   \  if event == 'command' then\n\
   \    if commands[data.name] then return commands[data.name]() end\n\
@@ -1073,5 +1153,5 @@ prelude =
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
   \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
-  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme, __moving, __filter, __filtered = nil\n"
+  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme, __moving, __filter, __filtered, __overlay = nil\n"
   <> webPrelude

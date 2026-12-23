@@ -14,6 +14,7 @@ module Terminal.Graphics
   , Rect (..)
   , Frame (..)
   , setVideo
+  , setBeneath
   , showFrame
   , showPixels
   , videoBox
@@ -24,6 +25,7 @@ module Terminal.Graphics
   , sendImage
   , dropImages
   , placeholderRows
+  , placeholderMax
   , release
   , sweep
     -- * Pure parts, for tests
@@ -79,6 +81,7 @@ data Frame = Frame {fWidth, fHeight :: Int, fShared :: Bool, fData :: B.ByteStri
 -- back to the first frame.
 data Video = Video
   { region :: !(Maybe Rect)
+  , beneath :: !Bool -- ^ drawn under cell backgrounds, not only under text
   , shown :: !(Maybe (Int, (Int, Int))) -- ^ the image on screen and its pixel size
   , copies :: !Int -- ^ shared objects made so far
   , held :: !Int -- ^ frames dropped in a row because the terminal is behind
@@ -94,7 +97,7 @@ data Screen = Screen
   }
 
 noVideo :: Video
-noVideo = Video Nothing Nothing 0 0 Nothing
+noVideo = Video Nothing False Nothing 0 0 Nothing
 
 newScreen :: Info -> IO Screen
 newScreen info = Screen info <$> newMVar () <*> newIORef noVideo <*> newIORef (80, 24) <*> newIORef IntSet.empty
@@ -196,19 +199,33 @@ fit info (Rect x y cols rows) (w, h) = Rect (x + (cols - c) `div` 2) (y + (rows 
     r = cells h (cellHeight info) rows
 
 -- | Run a graphics command with the cursor at the frame's place, then put it back.
-positioned :: Info -> Rect -> (Int, Int) -> (B.ByteString -> B.ByteString) -> B.ByteString
-positioned info area size command =
+positioned :: Info -> Bool -> Rect -> (Int, Int) -> (B.ByteString -> B.ByteString) -> B.ByteString
+positioned info under area size command =
   "\ESC7\ESC[" <> n (y + 1) <> ";" <> n (x + 1) <> "H"
-    <> command ("c=" <> n c <> ",r=" <> n r <> ",C=1,z=-1")
+    <> command ("c=" <> n c <> ",r=" <> n r <> ",C=1,z=" <> z)
     <> "\ESC8"
   where
     Rect x y c r = fit info area size
+    -- Below INT32_MIN/2 is under cell backgrounds too.
+    z = if under then "-1073741825" else "-1"
 
 -- | Re-display the pixels already sent; cheap, and needed after a redraw.
 place :: Info -> Video -> B.ByteString
 place info v = case (region v, shown v) of
-  (Just area, Just (i, size)) -> positioned info area size $ \geometry -> apc ("a=p,i=" <> n i <> ",p=1,q=2," <> geometry) ""
+  (Just area, Just (i, size)) -> positioned info (beneath v) area size $ \geometry -> apc ("a=p,i=" <> n i <> ",p=1,q=2," <> geometry) ""
   _ -> ""
+
+{- | Put the video beneath cell backgrounds, so that what is drawn over it is
+solid. The cells it shows through must then have the terminal's own background.
+-}
+setBeneath :: Screen -> Bool -> IO ()
+setBeneath screen under = do
+  current <- beneath <$> readIORef (video screen)
+  unless (current == under) . withMVar (lock screen) $ \_ -> do
+    v <- readIORef (video screen)
+    let v' = v{beneath = under}
+    writeIORef (video screen) v'
+    writeAll (place (screenInfo screen) v')
 
 {- | Where the video goes; Nothing hides it (the pixels are kept).
 
@@ -299,7 +316,7 @@ transmit screen v area size@(w, h) shared payload = do
         | shared = apc (header geometry) payload
         | otherwise = chunked (header geometry) payload
       old = maybe "" (\(i, _) -> apc ("a=d,d=i,i=" <> n i <> ",q=2") "") (shown v)
-  writeAll (positioned (screenInfo screen) area size send <> old)
+  writeAll (positioned (screenInfo screen) (beneath v) area size send <> old)
   writeIORef (video screen) v{shown = Just (next, size), copies = copies v + 1, held = 0}
 
 -- | How many of our shared objects may exist at once.
@@ -323,7 +340,7 @@ endVideo screen = withMVar (lock screen) $ \_ -> do
   writeAll (apc "a=d,d=I,i=1,q=2" "" <> apc "a=d,d=I,i=2,q=2" "")
   mapM_ remove (shmName v)
   forM_ [copies v - kept .. copies v] (ownName >=> remove . ("/dev/shm/" <>))
-  writeIORef (video screen) noVideo{region = region v, copies = copies v}
+  writeIORef (video screen) noVideo{region = region v, beneath = beneath v, copies = copies v}
 
 {- | The pixel size mpv should render for a region of this many cells. Capped:
 inline transfer costs bandwidth, and past 720p the terminal only works harder.
@@ -440,11 +457,16 @@ names its row; the rest follow on. The text colour must be the image number.
 -}
 placeholderRows :: Int -> Int -> [T.Text]
 placeholderRows cols rows =
-  [ T.pack ('\x10EEEE' : mark : '\x305' : replicate (cols - 1) '\x10EEEE') | mark <- take rows marks ]
-  where
-    -- Row numbers, as the combining marks the protocol assigns to them.
-    marks =
-      "\x305\x30D\x30E\x310\x312\x33D\x33E\x33F\x346\x34A\x34B\x34C\x350\x351\x352\x357\x35B\x363\x364\x365\x366\x367\x368\x369\x36A\x36B\x36C\x36D\x36E\x36F\x483\x484\x485\x486\x487\x592\x593\x594\x595\x597"
+  [ T.pack ('\x10EEEE' : mark : '\x305' : replicate (cols - 1) '\x10EEEE') | mark <- take rows rowMarks ]
+
+-- | The most rows 'placeholderRows' can number.
+placeholderMax :: Int
+placeholderMax = length rowMarks
+
+-- | Row numbers, as the combining marks the protocol assigns to them.
+rowMarks :: String
+rowMarks =
+  "\x305\x30D\x30E\x310\x312\x33D\x33E\x33F\x346\x34A\x34B\x34C\x350\x351\x352\x357\x35B\x363\x364\x365\x366\x367\x368\x369\x36A\x36B\x36C\x36D\x36E\x36F\x483\x484\x485\x486\x487\x592\x593\x594\x595\x597"
 
 {- | Remove the shared objects of Lazyfins that were killed before they could:
 those named as ours are, for a process that no longer exists. mpv's own object

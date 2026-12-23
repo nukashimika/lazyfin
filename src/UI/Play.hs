@@ -94,6 +94,7 @@ played :: Env -> Int -> PlayerEvent -> M ()
 played env i = \case
   Status s -> withPlaying i (\now -> Just now{pStatus = Just s})
   AudioMissing b -> withPlaying i (\now -> Just now{pNoAudio = b})
+  SubtitleShown _ -> pure ()
   Ended reason -> do
     current <- isCurrent i
     when current $ do

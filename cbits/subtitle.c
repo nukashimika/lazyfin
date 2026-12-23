@@ -539,3 +539,24 @@ void lf_subs_replace(lf_subs *s, int i, int n, const char *text) {
   }
   pthread_mutex_unlock(&s->lock);
 }
+
+int lf_subs_current(lf_subs *s, int i, lf_line *out) {
+  size_t used = 0;
+  pthread_mutex_lock(&s->lock);
+  const slot *of = i < s->count ? s->slots[i] : NULL;
+  for (int n = 0; of && of->track && n < of->track->n_events; n++) {
+    const ASS_Event *line = &of->track->events[n];
+    size_t length = line->Text ? strlen(line->Text) : 0;
+    if (!length || !on_screen(of, line) || used + length + 2 > sizeof out->text)
+      continue;
+    double start = line->Start / 1000.0, end = (line->Start + line->Duration) / 1000.0;
+    out->start = used && out->start < start ? out->start : start;
+    out->end = used && out->end > end ? out->end : end;
+    if (used)
+      out->text[used++] = '\n';
+    memcpy(out->text + used, line->Text, length + 1);
+    used += length;
+  }
+  pthread_mutex_unlock(&s->lock);
+  return used > 0;
+}

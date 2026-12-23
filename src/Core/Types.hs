@@ -299,6 +299,7 @@ data PlayerEvent
   = Status PlayerStatus
   | Ended EndReason
   | AudioMissing Bool -- ^ there is no working audio device; playback goes on
+  | SubtitleShown (Maybe SubtitleLine) -- ^ the text on screen changed; own player only
   deriving stock (Eq, Show)
 
 data PlayerCommand
@@ -406,11 +407,23 @@ data Paint = Paint
 data PluginTheme = PluginTheme {themeName :: Text, themePaints :: [(Text, Paint)]}
   deriving stock (Eq, Show)
 
+-- | Something a plugin wants on screen; Lazyfin lays it out and draws it.
+data Overlay = Overlay
+  { overlayText :: Text
+  , overlayPoster :: Maybe ItemId
+  , overlayRows :: Int -- ^ height of the poster in lines
+  , overlayAt :: (Ordering, Ordering) -- ^ down, across: 'LT' top or left, 'EQ' middle, 'GT' bottom or right
+  , overlaySelect :: Maybe (Text, Int) -- ^ words can be picked: the plugin, and its number for this
+  }
+  deriving stock (Eq, Show)
+
 data Plugins = Plugins
   { listPlugins :: IO [PluginInfo]
   , listThemes :: IO [PluginTheme]
   , commandKeys :: IO [(Char, Text, Text)] -- ^ key, plugin, command
-  , watchOffers :: IO () -> IO () -- ^ runs it now and whenever themes or keys change
+  , watchOffers :: IO () -> IO () -- ^ runs it now and whenever themes, keys or overlays change
+  , listOverlays :: IO [Overlay] -- ^ oldest first
+  , pickedText :: (Text, Int) -> Int -> Int -> Text -> IO () -- ^ overlay, first and last word from 0, the text
   , enablePlugin :: Text -> Bool -> IO () -- ^ remembered; may wait for the plugin to stop
   , reloadPlugins :: IO () -- ^ read the folder again; may wait likewise
   , setSecret :: Text -> Text -> Secret -> IO (Either Text ()) -- ^ plugin, name; empty forgets it

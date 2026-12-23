@@ -99,6 +99,7 @@ data Engine = Engine
     engineNext :: IO Picture, -- ^ waits briefly
     engineSound :: IO (), -- ^ plays the sound; returns when playback is over
     engineFilter :: IO (), -- ^ rewrites subtitle lines until cancelled
+    engineLine :: IO (Maybe SubtitleLine), -- ^ the subtitle text on screen
     engineStop :: IO (),
     engineClose :: IO ()
   }
@@ -165,9 +166,9 @@ pictures engine sink applied = do
 
 -- | Until playback is over; returns why.
 control :: Engine -> PlayRequest -> (PlayerEvent -> IO ()) -> Chan PlayerCommand -> IO EndReason
-control engine req emit queue = loop False Nothing (Nothing, [])
+control engine req emit queue = newIORef Nothing >>= \shown -> loop shown False Nothing (Nothing, [])
   where
-    loop noDevice sent cache = do
+    loop shown noDevice sent cache = do
       command <- timeout 100000 (readChan queue)
       case command of
         Just Quit -> do
@@ -177,12 +178,15 @@ control engine req emit queue = loop False Nothing (Nothing, [])
           forM_ command $ \c -> engineStatus engine >>= \s -> perform c s (snd cache)
           s <- engineStatus engine
           when (snapNoDevice s /= noDevice) $ emit (AudioMissing (snapNoDevice s))
-          let continue = loop (snapNoDevice s)
+          let continue = loop shown (snapNoDevice s)
           case snapPhase s of
             Opening -> continue sent cache
             Over reason -> final sent cache reason s
             Playing -> do
               cache' <- tracks cache s
+              line <- engineLine engine
+              before <- atomicModifyIORef' shown (line,)
+              when (line /= before) $ emit (SubtitleShown line)
               let now = status s (snd cache')
               if fmap coarse sent == Just (coarse now)
                 then continue sent cache'
@@ -262,6 +266,7 @@ foreign import ccall safe "lf_set_speed" lfSetSpeed :: Ptr Handle -> CDouble -> 
 foreign import ccall safe "lf_set_volume" lfSetVolume :: Ptr Handle -> CInt -> IO ()
 foreign import ccall safe "lf_set_muted" lfSetMuted :: Ptr Handle -> CInt -> IO ()
 foreign import ccall safe "lf_subtitle_next" lfSubtitleNext :: Ptr Handle -> CDouble -> Ptr () -> IO CInt
+foreign import ccall safe "lf_subtitle_current" lfSubtitleCurrent :: Ptr Handle -> Ptr () -> IO CInt
 foreign import ccall safe "lf_subtitle_replace" lfSubtitleReplace :: Ptr Handle -> CInt -> CInt -> CString -> IO ()
 foreign import ccall safe "lf_add_subtitle"
   lfAddSubtitle :: Ptr Handle -> CString -> CSize -> CString -> CString -> IO CInt
@@ -384,11 +389,25 @@ wrap rewriting play h = do
           let source = pcmSource open h
           play source {pcmMissing = writeIORef noDevice},
         engineFilter = filterLines rewriting h,
+        engineLine = shownLine h,
         engineStop = lfStop h,
         engineClose = modifyMVar_ open (\_ -> pure False) >> lfClose h
       }
   where
     maxChapters = 512
+
+shownLine :: Ptr Handle -> IO (Maybe SubtitleLine)
+shownLine h = allocaBytes #{size lf_line} $ \p -> do
+  got <- lfSubtitleCurrent h p
+  if got == 0
+    then pure Nothing
+    else do
+      start <- #{peek lf_line, start} p :: IO CDouble
+      end <- #{peek lf_line, end} p :: IO CDouble
+      text <- cString (p `plusPtr` #{offset lf_line, text}) #{const LF_LINE_BYTES}
+      pure $ case [plain | Just (_, plain) <- map plainLine (T.splitOn "\n" text)] of
+        [] -> Nothing
+        plain -> Just (SubtitleLine (realToFrac start) (realToFrac end) (T.intercalate "\n" plain))
 
 {- | Hand the lines coming up to the filter, one at a time, and put back what it
 says. A late answer finds its line on screen and is dropped by the engine.

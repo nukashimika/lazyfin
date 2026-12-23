@@ -67,6 +67,7 @@ run req cmds = do
       Status _ -> void (tryPutMVar first ())
       Ended _ -> void (tryPutMVar first ())
       AudioMissing _ -> pure ()
+      SubtitleShown _ -> pure ()
   takeMVar first
   mapM_ (\c -> threadDelay 500000 >> playerCommand p c) cmds
   timeout 20000000 (playerWait p) >>= (`shouldSatisfy` isJust)
@@ -110,6 +111,7 @@ driving start req act = do
     Status s -> writeIORef latest (Just s)
     Ended r -> writeIORef final (Just r)
     AudioMissing _ -> pure ()
+    SubtitleShown _ -> pure ()
   let await ok = do
         found <- timeout 10000000 poll
         maybe (readIORef latest >>= \l -> readIORef final >>= \f -> fail ("never satisfied; last " <> show (l, f))) pure found
@@ -288,6 +290,7 @@ spec = do
         Status _ -> ioError (userError "broken")
         Ended r -> putMVar done r
         AudioMissing _ -> pure ()
+        SubtitleShown _ -> pure ()
       timeout 10000000 (takeMVar done) >>= (`shouldSatisfy` \case Just (Failed _) -> True; _ -> False)
       readIORef removed `shouldReturn` True
 
@@ -340,6 +343,7 @@ spec = do
           Status _ -> void (tryPutMVar ready ())
           Ended r -> putMVar done r
           AudioMissing _ -> pure ()
+          SubtitleShown _ -> pure ()
         timeout 5000000 (takeMVar ready) `shouldReturn` Just ()
         playerCommand p Quit
         timeout 10000000 (takeMVar done) `shouldReturn` Just Stopped

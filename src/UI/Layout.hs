@@ -1,12 +1,12 @@
 -- | Screen geometry, shared by drawing, scrolling and poster loading so they cannot disagree.
 module UI.Layout
-  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, bannerRows, gridFor, offsetFor, posterSlots, posterAhead, hasArt, menuArt
+  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, bannerRows, gridFor, offsetFor, posterSlots, posterAhead, hasArt, menuArt, overlayArea, overlayArt, overVideo
   ) where
 
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Sequence as Seq
 
-import Terminal.Graphics (Rect (..))
+import Terminal.Graphics (Rect (..), placeholderMax)
 import Core.Types
 import UI.Model
 import UI.State
@@ -45,6 +45,24 @@ videoRect st
         | not (bare st) -> 2
         | isJust (notice st) -> 1
         | otherwise -> 0
+
+-- | Where plugin overlays go: over the video, or over the page above the bars.
+overlayArea :: St -> Rect
+overlayArea st = fromMaybe (Rect 0 (bannerRows st) (fst (termSize st)) (lBody (layout st))) (videoRect st)
+
+-- | An overlay's poster as (item, cells wide, cells high), where it can be a real image.
+overlayArt :: St -> Overlay -> Maybe (ItemId, Int, Int)
+overlayArt st o
+  | hasArt st, isJust (cellPx st), Just item <- overlayPoster o, rows > 0 = Just (item, (rows * 4 + 2) `div` 3, rows)
+  | otherwise = Nothing
+  where
+    Rect _ _ w h = overlayArea st
+    -- No taller than the space, nor wider with a column each side.
+    rows = minimum [overlayRows o, h, placeholderMax, ((w - 2) * 3 - 2) `div` 4]
+
+-- | Whether anything must be solid over the video.
+overVideo :: St -> Bool
+overVideo = not . null . overlays
 
 -- | Rows the warning at the top takes.
 bannerRows :: St -> Int
@@ -169,7 +187,7 @@ menuArt st
 posterSlots :: St -> [(ItemId, Int, Int)]
 posterSlots st
   | not (hasArt st) = []
-  | otherwise = listed <> detail <> tiles
+  | otherwise = [(i, w, h * 2) | (i, w, h) <- mapMaybe (overlayArt st) (overlays st)] <> listed <> detail <> tiles
   where
     l = layout st
     listed = [(i, w, h * 2) | Just (w, h) <- [menuArt st], Just (_, Just i) <- [menu st >>= highlighted]]

@@ -199,6 +199,10 @@ typedef struct lf_line {
 /* The next line of the selected track due within `ahead` seconds that is not on
  * screen and has not been handed out before. 1: *out is filled; 0: none. */
 int lf_subtitle_next(lf_engine *engine, double ahead, lf_line *out);
+/* The text on screen in the latest picture: the selected track's lines, markup
+ * included, apart by '\n'; start and end span them. 0: none, or no text track.
+ * track and index are not set. */
+int lf_subtitle_current(lf_engine *engine, lf_line *out);
 /* Too late, and ignored, if the line is on screen by now. */
 void lf_subtitle_replace(lf_engine *engine, int track, int index, const char *text);
 void lf_set_video_size(lf_engine *engine, int width, int height);

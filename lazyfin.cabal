@@ -92,6 +92,7 @@ library
     UI.SignInView
     UI.Widgets
     UI.Model
+    UI.Overlay
     UI.Play
     UI.SignIn
     UI.State

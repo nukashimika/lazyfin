@@ -1,12 +1,13 @@
 -- | Colour themes and glyph sets. Attributes name meanings, not looks; no state is carried by colour alone.
 module UI.Theme
   ( themeNames, themeMap, pluginThemeMap
-  , accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface
+  , accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface, card, marked
   , Glyphs (..), glyphs
   ) where
 
 import Brick (AttrMap, AttrName, attrMap, attrName)
 import Brick.Widgets.Edit (editAttr, editFocusedAttr)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Word (Word8)
@@ -14,7 +15,7 @@ import qualified Graphics.Vty as V
 
 import Core.Types (Paint (..), PluginTheme (..))
 
-accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface :: AttrName
+accent, dim, strong, bad, alarm, rule, sel, held, field, fieldOn, keycap, surface, card, marked :: AttrName
 accent = attrName "accent" -- keys, progress, active destination
 dim = attrName "dim" -- muted: meta, labels
 strong = attrName "strong" -- titles
@@ -27,6 +28,8 @@ field = attrName "field" -- text input, button
 fieldOn = attrName "fieldOn" -- focused text input
 keycap = attrName "keycap" -- a key name
 surface = attrName "surface" -- popups and placeholders
+card = attrName "card" -- plugin overlays; needs a background to be solid over video
+marked = attrName "marked" -- words selected in one
 
 themeNames :: [Text]
 themeNames = ["Dusk", "Terminal", "High contrast", "Mono"]
@@ -67,6 +70,8 @@ themeMap noColor rich n
         , (field, both text raised)
         , (fieldOn, both text raised)
         , (surface, V.defAttr `V.withBackColor` raised)
+        , (card, both text raised)
+        , (marked, bold (both ink amber))
         , (keycap, bold (fore amber))
         , (editAttr, both text raised)
         , (editFocusedAttr, both text raised)
@@ -83,6 +88,9 @@ themeMap noColor rich n
         , (sel, bold (both V.black V.yellow))
         , (held, on V.bold)
         , (keycap, bold (fore V.yellow))
+        -- Not black: terminals often have it as their own background.
+        , (card, both V.brightWhite V.brightBlack)
+        , (marked, bold (both V.black V.yellow))
         ]
     contrast =
       let white = V.brightWhite
@@ -100,6 +108,8 @@ themeMap noColor rich n
             , (field, V.withStyle (both white V.black) V.underline)
             , (fieldOn, V.withStyle (both white V.black) V.underline)
             , (keycap, bold (both yellow V.black))
+            , (card, both V.black white)
+            , (marked, bold (both V.black yellow))
             , (editAttr, V.withStyle (both white V.black) V.underline)
             , (editFocusedAttr, V.withStyle (both white V.black) V.underline)
             ]
@@ -119,6 +129,9 @@ monoStyles =
   , (field, on V.underline)
   , (fieldOn, on V.underline)
   , (keycap, on V.bold)
+  , (card, on V.reverseVideo)
+  -- Reversed like its box, or video would show behind it.
+  , (marked, on V.reverseVideo `V.withStyle` V.underline)
   , (editAttr, on V.underline)
   , (editFocusedAttr, on V.underline)
   ]
@@ -138,6 +151,8 @@ pluginThemeMap theme = attrMap (maybe V.defAttr paint (lookup "text" paints)) (m
       -- The editor draws with its own names.
       "field" -> [(field, paint p), (editAttr, paint p)]
       "fieldOn" -> [(fieldOn, paint p), (editFocusedAttr, paint p)]
+      "surface" -> (surface, paint p) : [(card, paint p) | isJust (paintBg p)]
+      "sel" -> [(sel, paint p), (marked, paint p)]
       _ -> [(attrName (T.unpack role), paint p)]
     paint (Paint fg bg b u) =
       let colour set = maybe id (\(r, g, bl) a -> set a (V.linearColor (int r) (int g) (int bl)))

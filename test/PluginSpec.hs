@@ -343,6 +343,53 @@ spec = describe "plugins" $ do
       closePlugins host
       map pluginState states `shouldBe` [PluginOn]
 
+  it "puts overlays up, changes and removes them, and drops them with the plugin" $ do
+    let script =
+          "local a = lazyfin.overlay({ text = 'one', at = 'bottom-left' })\n\
+          \local b = lazyfin.overlay({ poster = 'abc-1', height = 4 })\n\
+          \lazyfin.on('start', function()\n\
+          \  a:update({ text = 2 })\n\
+          \  b:remove() b:update({ text = 'gone' })\n\
+          \  lazyfin.overlay({ text = 'x', at = 'middle' })\n\
+          \  lazyfin.overlay({ poster = '../Users' })\n\
+          \  lazyfin.notify('done')\n\
+          \end)\n"
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "a.lua") script
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      said <- newChan
+      onNotice host (writeChan said)
+      let hooks = interfaceHooks host
+          next = timeout 5000000 (readChan said) >>= maybe (fail "nothing came") pure
+      flip finally (closePlugins host) $ do
+        threadDelay 500000
+        listOverlays hooks
+          `shouldReturn` [Overlay "one" Nothing 10 (GT, LT) Nothing, Overlay "" (Just (ItemId "abc-1")) 4 (LT, GT) Nothing]
+        _ <- hookPlayer host (\_ _ -> pure (Player (\_ -> pure ()) (pure ()))) request (\_ -> pure ())
+        replicateM 3 next
+          `shouldReturn` ["Plugin a: no such place: middle", "Plugin a: no such item", "done"]
+        listOverlays hooks `shouldReturn` [Overlay "2" Nothing 10 (LT, GT) Nothing]
+        enablePlugin hooks "a" False
+        listOverlays hooks `shouldReturn` []
+
+  it "tells an overlay what was picked from it" $ do
+    let script =
+          "lazyfin.overlay({ text = 'two words', select = function(t, a, b) lazyfin.notify(t .. ' ' .. a .. '-' .. b) end })\n"
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "a.lua") script
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      said <- newChan
+      onNotice host (writeChan said)
+      let hooks = interfaceHooks host
+      flip finally (closePlugins host) $ do
+        threadDelay 500000
+        [Overlay{overlaySelect = Just key}] <- listOverlays hooks
+        key `shouldBe` ("a", 1)
+        pickedText hooks key 0 1 "two words"
+        timeout 5000000 (readChan said) `shouldReturn` Just "two words 1-2"
+
   it "offers a command that shows a list and a prompt" $ do
     mock <- mockBackend
     let script =
@@ -421,6 +468,19 @@ spec = describe "plugins" $ do
       `shouldReturn` Just "Hello THERE"
     hosting [("a.lua", broken), ("b.lua", strip)] (\host _ _ _ -> ready host) `shouldReturn` Just "Hello there"
     hosting [("a.lua", stuck)] (\host _ _ _ -> timeout 4000000 (ready host)) `shouldReturn` Just (Just (lineText line))
+
+  it "are told the subtitle text on screen, and can ask for it" $ do
+    let script =
+          "lazyfin.on('subtitle', function(e)\n\
+          \  local s = lazyfin.player.state()\n\
+          \  lazyfin.notify(tostring(e.text) .. ' / ' .. tostring(s.subtitle_line))\n\
+          \end)\n"
+    playing [("a.lua", script)] $ \emit said _ -> do
+      emit (SubtitleShown (Just (SubtitleLine 1 3 "Hello")))
+      said `shouldReturn` "Hello / Hello"
+      emit (status 2 False)
+      emit (SubtitleShown Nothing)
+      said `shouldReturn` "nil / nil"
 
   it "can see the queue, add to it and step through it" $ do
     mock <- mockBackend
