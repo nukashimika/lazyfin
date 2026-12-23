@@ -225,8 +225,9 @@ probe (ASan/UBSan, fake servers). Not yet covered: the cabal build, the Haskell 
 
 Test with a marked token against a redirecting and cross-origin HLS fake server (`test/engine/server.py`).
 
-Recovery: FFmpeg `reconnect*` options with `rw_timeout`; if a read still fails, reopen and seek to the last position,
-3 times, with `buffering` set; then `Failed`. The interrupt callback aborts on stop. DNS lookup cannot be
+Recovery: FFmpeg `reconnect` (as mpv) with `rw_timeout`. HLS would skip a segment that fails to open or breaks off, so
+the demuxer goes back to just before it and reads again, 3 times (1, 2, 4 s apart), then `Failed`; a live stream cannot
+go back and fails at its end. The interrupt callback aborts on stop. DNS lookup cannot be
 interrupted, so the Haskell side keeps its time limit on waiting for a player to end.
 
 ## Haskell side

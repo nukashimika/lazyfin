@@ -82,6 +82,14 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
     err = av_dict_set(options, "tls_verify", "1", 0);
   if (err >= 0 && net->network)
     err = av_dict_set(options, "rw_timeout", "20000000", 0); /* us */
+  /* As mpv does (stream_lavf.c): a dropped connection is asked for again from
+   * where it broke, by the same context, so same URL, headers and redirect
+   * limit. Not reconnect_streamed: with a server that cannot resume midway it
+   * would start the body over. */
+  if (err >= 0 && net->network)
+    err = av_dict_set(options, "reconnect", "1", 0);
+  if (err >= 0 && net->network)
+    err = av_dict_set(options, "reconnect_delay_max", "7", 0); /* s */
   if (err >= 0)
     err = avio_open2(pb, url, flags, &s->interrupt_callback, options);
   return err;
@@ -113,6 +121,14 @@ static int io_open(AVFormatContext *s, AVIOContext **pb, const char *url,
     net->failures++;
   }
   return err;
+}
+
+/* HLS closes a segment that broke off midway and carries on as if it were whole. */
+static int io_close(AVFormatContext *s, AVIOContext *pb) {
+  lf_net *net = s->opaque;
+  if (pb && pb->error < 0 && pb->error != AVERROR_EOF && pb->error != AVERROR_EXIT)
+    net->failures++;
+  return avio_close(pb);
 }
 
 unsigned lf_net_failures(const lf_net *net) { return atomic_load(&net->failures); }
@@ -160,6 +176,7 @@ void lf_net_free(lf_net *net) {
 int lf_net_attach(lf_net *net, AVFormatContext *fmt, AVDictionary **opts) {
   fmt->opaque = net;
   fmt->io_open = io_open;
+  fmt->io_close2 = io_close;
   /* A reused HLS connection would not pass through io_open. */
   if (av_dict_set(opts, "http_persistent", "0", 0) < 0 ||
       av_dict_set(opts, "http_multiple", "0", 0) < 0)

@@ -193,6 +193,70 @@ static void finish(const char *name, double duration, int video) {
   close_quickly(e);
 }
 
+/* A server transcode as Jellyfin serves it (hls.py): a master playlist, then the whole film. */
+static void hls_vod(const char *url, const char *header) {
+  lf_config c = config(url);
+  c.auth_header = header;
+  c.paused = 1;
+  c.start = 13;
+  lf_engine *e = open_config(&c);
+  pulled p = pull(e, 3);
+  lf_status s = status(e);
+  CHECK(p.frames == 1 && fabs(s.position - 13) < 0.1, "resume: %d pictures, position %.2f (%.160s)", p.frames, s.position, s.error);
+  CHECK(fabs(s.duration - 20) < 1.5, "duration %.2f", s.duration);
+  lf_set_paused(e, 0);
+  pull(e, 1);
+  CHECK(fabs(status(e).position - 14) < 0.5, "position %.2f a second after resuming at 13", status(e).position);
+  lf_seek(e, 5, 0);
+  pull(e, 1);
+  CHECK(fabs(status(e).position - 6) < 0.5, "position %.2f a second after seeking back to 5", status(e).position);
+  lf_seek(e, 10, 1);
+  pull(e, 1);
+  CHECK(fabs(status(e).position - 17) < 0.5, "position %.2f a second after seeking on by 10", status(e).position);
+  pull(e, 6);
+  expect_end(e, LF_END_FINISHED);
+  close_quickly(e);
+}
+
+/* A channel: the playlist has no end and grows while it plays. */
+static void hls_live(const char *url, const char *header) {
+  lf_config c = config(url);
+  c.auth_header = header;
+  lf_engine *e = open_config(&c);
+  pulled p = pull(e, 30);
+  expect_end(e, LF_END_FINISHED);
+  lf_status s = status(e);
+  CHECK(s.position > 17, "ended at %.2f (%.160s)", s.position, s.error);
+  CHECK(p.distinct >= 18, "only %d different pictures", p.distinct);
+  close_quickly(e);
+}
+
+/* Play a network source to the end it should come to. until: where a failed one must have stopped. */
+static void over_network(const char *url, const char *header, int reason, double from, double until) {
+  lf_config c = config(url);
+  c.auth_header = header;
+  lf_engine *e = open_config(&c);
+  pull(e, 35);
+  expect_end(e, reason);
+  lf_status s = status(e);
+  CHECK(s.position >= from && s.position <= until, "ended at %.2f, wanted %.0f to %.0f (%.160s)",
+        s.position, from, until, s.error);
+  close_quickly(e);
+}
+
+/* A failure behind the furthest point already read is retried where it is. */
+static void hls_back(const char *url, const char *header) {
+  lf_config c = config(url);
+  c.auth_header = header;
+  c.start = 16;
+  lf_engine *e = open_config(&c);
+  pull(e, 1);
+  lf_seek(e, 2, 0);
+  pull(e, 30);
+  expect_end(e, LF_END_FINISHED);
+  close_quickly(e);
+}
+
 static void fails(const char *name) {
   lf_engine *e = open_file(name);
   pulled p = pull(e, 5);
@@ -493,7 +557,8 @@ static void run(const char *name) {
 
 int main(int argc, char **argv) {
   int fetching = argc == 4 && !strcmp(argv[1], "fetch");
-  if (argc != 3 && !fetching) return 2;
+  int served = argc == 4 && !fetching; /* CASE URL HEADER */
+  if (argc != 3 && !fetching && !served) return 2;
   fixtures = argv[2];
   /* The engine must write nothing: catch stdout and stderr in a file. */
   report = fdopen(dup(2), "w");
@@ -502,6 +567,14 @@ int main(int argc, char **argv) {
   dup2(fileno(terminal), 1);
   dup2(fileno(terminal), 2);
   if (fetching) fetch(argv[2], argv[3]);
+  else if (served && !strcmp(argv[1], "hls-vod")) hls_vod(argv[2], argv[3]);
+  else if (served && !strcmp(argv[1], "hls-live")) hls_live(argv[2], argv[3]);
+  else if (served && !strcmp(argv[1], "hls-back")) hls_back(argv[2], argv[3]);
+  /* The sixth of ten 2 s segments never arrives whole: stop before it, as a failure. */
+  else if (served && (!strcmp(argv[1], "hls-gone") || !strcmp(argv[1], "hls-cut")))
+    over_network(argv[2], argv[3], LF_END_FAILED, 8, 11);
+  /* A failure that passes must not show. */
+  else if (served) over_network(argv[2], argv[3], LF_END_FINISHED, 19, 21);
   else run(argv[1]);
   fflush(NULL);
   char noise[200] = {0};

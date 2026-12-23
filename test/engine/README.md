@@ -41,7 +41,7 @@ null output.
 | N30 | `sync.mkv`, `hls/` | seek while paused shows the new picture, stays paused, no sound leaks; ten seeks in a second end at the last target; past end is `Finished` |
 | N33, N53 | `tracks.mkv` | 3 chapters; ids 1..3 audio and 1..4 subtitles in container order; switching audio changes the tone without restart or position jump |
 | N40, N41 | `server.py`, `leaks.py` | 401 without header; `/redirect/` log on the other origin shows `auth=missing`; token absent from all output; same for HLS segments |
-| N42, N45 | `hls/`, `--drop-after` (`--drops K`) | short drop bridged by a `Range` request; repeated drops `Failed`, never `Finished` |
+| N42, N45 | `hls/`, `hls.py` (master playlist, growing live playlist; a segment refused once, always, or cut), `--drop-after` (`--drops K`) | short drop bridged by a `Range` request; repeated drops `Failed`, never `Finished` |
 | N51, N56 | `tracks.mkv`, `external.srt`, `external.ass`, `bitmap.sup` | visible 1-3 s of each 4 s, also after seek and while paused |
 | N61 | all, looped | RSS, threads, descriptors, `/dev/shm` flat; `-fsanitize=address,undefined` run clean |
 

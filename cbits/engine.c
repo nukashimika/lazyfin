@@ -10,8 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <malloc.h>
 
 #define QUEUE_BYTES (64 * 1024 * 1024)
+#define FETCH_TRIES 3
+#define STREAMS 64
 
 double lf_now(void) {
   struct timespec t;
@@ -108,8 +111,22 @@ typedef struct input {
   int video, audio; /* stream indexes, -1: none */
   double origin;    /* media time zero, in the container's seconds */
   double reached;   /* the latest packet end seen */
-  unsigned failures; /* opens that had failed by the last seek */
+  unsigned failures; /* fetches that had failed by the last seek */
+  /* HLS, per stream: the last packet passed on, and what a retry has to skip. */
+  int64_t last[STREAMS], floor[STREAMS];
+  int tries;        /* at the fetch that fails at failed_at */
+  double failed_at; /* what had been reached then */
 } input;
+
+/* After a seek nothing has been passed on. */
+static void forget(input *in) {
+  for (int i = 0; i < STREAMS; i++)
+    in->last[i] = in->floor[i] = INT64_MIN;
+  in->tries = 0;
+  in->failed_at = -INFINITY;
+}
+
+static int is_hls(const input *in) { return !strcmp(in->fmt->iformat->name, "hls"); }
 
 /* The stream of the nth audio track, counting from 1 in container order. */
 static int audio_stream(const AVFormatContext *fmt, int id) {
@@ -309,6 +326,8 @@ static void serve_seek(lf_engine *e, input *in) {
   int64_t ts = (int64_t)((target + in->origin) * AV_TIME_BASE);
   /* Failing leaves us where we were; decoders then discard up to the target. */
   in->failures = lf_net_failures(e->net);
+  forget(in);
+  in->reached = target; /* what was read further on says nothing about here */
   av_seek_frame(in->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
   announce_all(e, in, target);
 }
@@ -393,11 +412,60 @@ static void exhausted(lf_engine *e, input *in, double skip_until, int err) {
   unlock(e);
 }
 
+/* 1 if the wait ran out, 0 if there is something else to do. */
+static int back_off(lf_engine *e, int tries) {
+  double until = lf_now() + (1 << tries);
+  while (lf_now() < until) {
+    lock(e);
+    int other = e->seek_pending || e->state == LF_ENDED;
+    unlock(e);
+    if (other || atomic_load(&e->stop))
+      return 0;
+    pause_briefly();
+  }
+  return 1;
+}
+
+/* A piece of an HLS stream did not arrive and FFmpeg would play on past it. Go
+ * back to just before and read again, leaving what is queued to play; give up
+ * after FETCH_TRIES at the same place. */
+static void refetch(lf_engine *e, input *in, double skip_until) {
+  if (in->reached > in->failed_at + 0.5)
+    in->tries = 0;
+  in->failed_at = in->reached;
+  if (in->tries == FETCH_TRIES) {
+    exhausted(e, in, skip_until, AVERROR(EIO));
+    return;
+  }
+  if (!back_off(e, in->tries))
+    return;
+  in->tries++;
+  in->failures = lf_net_failures(e->net);
+  memcpy(in->floor, in->last, sizeof in->floor);
+  /* A second early: the parser may still hold the last packet before the gap. */
+  double at = fmax(in->reached - 1, 0) + in->origin;
+  av_seek_frame(in->fmt, -1, (int64_t)(at * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+}
+
+/* HLS skips a segment it cannot get while opening, too. */
+static int open_whole(lf_engine *e, input *in) {
+  for (int tries = 0;; tries++) {
+    unsigned failures = lf_net_failures(e->net);
+    int err = open_input(e, in);
+    if (err < 0 || !is_hls(in) || lf_net_failures(e->net) == failures)
+      return err;
+    if (tries == FETCH_TRIES || !back_off(e, tries))
+      return AVERROR(EIO);
+    avformat_close_input(&in->fmt);
+  }
+}
+
 static void *demux(void *arg) {
   lf_engine *e = arg;
   input in = {.video = -1, .audio = -1};
   AVPacket *pkt = av_packet_alloc();
-  int err = pkt ? open_input(e, &in) : AVERROR(ENOMEM);
+  forget(&in);
+  int err = pkt ? open_whole(e, &in) : AVERROR(ENOMEM);
   if (err < 0) {
     failed_with(e, "Cannot open", err);
     goto done;
@@ -452,12 +520,28 @@ static void *demux(void *arg) {
       continue;
     }
     err = av_read_frame(in.fmt, pkt);
+    /* A live stream cannot be gone back in. */
+    if (is_hls(&in) && e->duration >= 0 && lf_net_failures(e->net) != in.failures) {
+      if (err >= 0)
+        av_packet_unref(pkt);
+      if (!atomic_load(&e->stop))
+        refetch(e, &in, skip_until);
+      continue;
+    }
     if (err == AVERROR(EAGAIN)) {
       pause_briefly();
     } else if (err < 0) {
       if (!atomic_load(&e->stop))
         exhausted(e, &in, skip_until, err);
     } else {
+      int i = pkt->stream_index;
+      if (i < STREAMS && pkt->dts != AV_NOPTS_VALUE) {
+        if (pkt->dts <= in.floor[i]) {
+          av_packet_unref(pkt);
+          continue;
+        }
+        in.last[i] = pkt->dts;
+      }
       route(e, &in, pkt, skip_until);
       av_packet_unref(pkt);
     }
@@ -616,6 +700,9 @@ void lf_close(lf_engine *e) {
   pthread_cond_destroy(&e->changed);
   pthread_mutex_destroy(&e->lock);
   free(e);
+  /* glibc keeps what the decoders freed: reopening grew memory by 85 MB in ten
+   * minutes while the heap in use stayed near 30 MB. */
+  malloc_trim(0);
 }
 
 void lf_get_status(lf_engine *e, lf_status *out) {

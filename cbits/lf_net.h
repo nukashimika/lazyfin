@@ -22,7 +22,7 @@ void lf_net_free(lf_net *net);
  * anything opening without the hook goes out without it. LF_OK or LF_ERR_. */
 int lf_net_attach(lf_net *net, AVFormatContext *fmt, AVDictionary **opts);
 
-/* How many opens have failed so far. FFmpeg's HLS skips a failed segment and
+/* How many opens and reads have failed so far. FFmpeg's HLS skips a failed segment and
  * ends with a normal end of file; this is how the demuxer notices. */
 unsigned lf_net_failures(const lf_net *net);
 

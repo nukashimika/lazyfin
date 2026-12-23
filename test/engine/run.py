@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 LIBS = "libass libavcodec libavfilter libavformat libavutil libpipewire-0.3 libswresample libswscale".split()
 CASES = """arguments play play-mp4 play-silent play-short-audio play-late-audio play-hevc10 play-hls
 play-ts-change play-flac play-mp3 truncated missing garbage rate paused aspect hdr cover-art tracks stop wake
-stall cycles concurrent seek estimated-duration subs subs-http bitmap leaks tls audio""".split()
+stall cycles concurrent hls-vod hls-live hls-gap hls-first hls-back hls-gone hls-cut drop seek estimated-duration subs subs-http bitmap leaks tls audio""".split()
 
 
 def main(args):
@@ -70,6 +70,11 @@ def main(args):
             argv = [sys.executable, "-I", os.path.join(HERE, "leaks.py"), binary, "fetch", "{url}", "{header}"]
         elif case == "audio":
             argv = [sys.executable, "-I", os.path.join(HERE, "audio_test.py")]
+        elif case == "drop":
+            web = server.serve(media, drop_after=60000, drops=2)[0]
+            argv = [binary, case, f"http://127.0.0.1:{web.server_port}/sync.mkv", server.DEFAULT_AUTH]
+        elif case.startswith("hls-"):
+            argv = [sys.executable, "-I", os.path.join(HERE, "hls.py"), binary, case[4:]]
         elif case == "tls":
             argv = [sys.executable, "-I", os.path.join(HERE, "tls.py"), binary]
         else:

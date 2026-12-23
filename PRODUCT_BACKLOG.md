@@ -104,18 +104,20 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [x] **N40** As a user, I want to direct play from my server · jellyfin · 3 pts
   - Static stream plays over HTTP and HTTPS with the `Authorization` header; resume and seek use range requests; no token in URL, argv, logs or errors (`api_key` stripped)
   - 2026-12-23: stakeholder played *The Room* from their server it resumes and seeking works; their server is reachable only on their own network. HTTPS and the token checks are covered on fake servers. Played on the native engine (stakeholder)
-- [ ] **N42** As a user, I want direct stream and transcoding · **Todo** · jellyfin · 5 pts
+- [x] **N42** As a user, I want direct stream and transcoding · **Done** · jellyfin · 5 pts
   - HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; the play method is not shown (stakeholder, 2026-12-23); changing audio or subtitle restarts at the same position
-  - **Takes time**: the engine already plays HLS test streams; needs resume, seek, live and track restarts checked
-- [ ] **N43** As a user, I want the server told what this player can really do · **Review** · jellyfin · 3 pts
+  - Checked 2026-12-23 against fake servers: HLS transcode resumes and seeks, live HLS follows its playlist, remux and channel track changes fixed. Not tried: a real server transcoding
+- [x] **N43** As a user, I want the server told what this player can really do · **Done** · jellyfin · 3 pts
   - `DeviceProfile` matches the linked build and current abilities (see audit); fixtures show transcode requested for what is not supported; nothing advertised that fails to play or render
   - Checked 2026-12-23: Jellyfin's published profile 5 clip renders like its 8.1 version (mean difference 1 of 255), GPU and CPU decoding
-  - Left: a test that the server is asked to transcode what is not supported
+  - Checked 2026-12-23: a test holds the claimed subtitle formats, so the server converts the rest; video and audio are claimed whole, FFmpeg decodes them
 - [x] **N44** As a user, I want reporting and resume to stay right · jellyfin · 2 pts
   - Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point
-- [ ] **N45** As a user, I want a dropped network not to lose my place · **Todo** · jellyfin · 5 pts
+- [ ] **N45** As a user, I want a dropped network not to lose my place · **Doing** · jellyfin · 5 pts
   - Short outage is bridged by reconnect; a stall ends in `Failed` within 60 s; a truncated stream is `Failed`, never `Finished` (no false watched mark or autoplay); the same for a missing HLS segment, which FFmpeg skips and then ends normally; quit stays under 2 s meanwhile
   - **No clear idea yet**: reconnecting is routine, but FFmpeg silently skips a missing HLS segment and we have no settled way to catch that
+  - 2026-12-23: short drops reconnect and a lost HLS piece is fetched again, then `Failed` with the place kept. A live stream cannot go back, so it only ends `Failed`
+  - Left: stall ends `Failed` within 60 s; quit under 2 s during a drop (tester)
 - [x] **N46** As a user with an expired session, I want to be asked to sign in · jellyfin · 2 pts
   - 401 on PlaybackInfo shows sign-in with "Session expired"; 401 on the media stream fails playback and the following reload reaches the same screen; no retry loop
   - Checked 2026-12-23: fake server with `E2E_EXPIRE=info` and `=stream`, native engine: both reach "Session expired", no retry loop
@@ -156,9 +158,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [ ] **N60** Full parity regression · **Todo** · qa · 8 pts, proposed
   - All e2e checks and tests pass on the native engine; each charter item has recorded evidence
   - **Takes time**: run everything on the native engine and record it
-- [ ] **N61** Leaks and resources · **Todo** · qa · 5 pts, proposed
+- [x] **N61** Leaks and resources · **Done** · qa · 5 pts, proposed
   - 20-minute soak and repeated seek, resize, track switch and next/previous: growth under 50 MB over the last 10 minutes; sanitizer run of the C code clean
-  - **Takes time**: long soak and sanitizer runs
+  - Checked 2026-12-23: 20-minute soak flat over the last 10 minutes with `malloc_trim` in `lf_close` (measured in a probe with the same call); engine cases clean under ASan, LSan and UBSan. About 5 KB per 6 minutes leaks inside NVIDIA's decoder library
 - [ ] **N62** Network failure suite · **Todo** · qa · 3 pts, proposed
   - Server gone at start, mid-play, during seek and during report: clear outcome, no hang, resume point kept
   - **Takes time**: a fake server that fails at each stage
