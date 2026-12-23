@@ -87,6 +87,8 @@ typedef struct {
   pthread_t output;
   atomic_int find; /* ask the reading thread to call set_found */
   float peak;      /* loudest sample read since then */
+  atomic_int frames, rises; /* of the left channel, for its pitch */
+  int low; /* the channel has been clearly negative since the last rise */
 } rig;
 
 /* The caller's side of lf_audio_read, as Playback.Audio does it, into a queue
@@ -112,6 +114,16 @@ static void *output(void *arg) {
       return NULL;
     for (int i = 0; i < p.frames * 2; i++)
       r->peak = fmaxf(r->peak, fabsf(samples[i]));
+    for (int i = 0; i < p.frames; i++) {
+      /* Ignore coding noise about zero: DTS has plenty. */
+      if (samples[2 * i] < -0.02f) {
+        r->low = 1;
+      } else if (r->low && samples[2 * i] >= 0.02f) {
+        r->low = 0;
+        r->rises++;
+      }
+    }
+    r->frames += p.frames;
     int fresh = !started || p.serial != serial;
     int taken = !fresh && queued < before;
     if (fresh)
@@ -190,11 +202,27 @@ static void cases(const char *name, const char *dir) {
     for (int i = 0; i < 3; i++) {
       up(&r);
       lf_audio_set_speed(r.audio, speeds[i]);
-      demux(r.q, FIXTURE("sync.mkv"), 0);
+      demux(r.q, FIXTURE("song.flac"), 0);
       nap(500);
       double a = lf_clock_get(r.clock, 0), t = mono();
+      r.frames = 0;
+      r.rises = 0;
       nap(2000);
       near("media seconds per second", (lf_clock_get(r.clock, 0) - a) / (mono() - t), speeds[i], 0.05 * speeds[i]);
+      near("pitch in Hz", r.rises * (double)LF_PCM_RATE / r.frames, 440, 12);
+      down(&r);
+    }
+  } else if (!strcmp(name, "codecs")) {
+    static const char *names[] = {"aac", "ac3", "eac3", "dts", "truehd", "flac", "mp3", "opus", "vorbis"};
+    for (int i = 0; i < 9; i++) {
+      char path[600];
+      snprintf(path, sizeof path, "%s/codec-%s.mka", dir, names[i]);
+      up(&r);
+      demux(r.q, path, 0);
+      nap(1500);
+      printf("  %s\n", names[i]);
+      expect(r.peak > 0.05 && !lf_audio_failed(r.audio), "audible", r.peak);
+      near("pitch in Hz", r.rises * (double)LF_PCM_RATE / r.frames, 440, 15);
       down(&r);
     }
   } else if (!strcmp(name, "end")) { /* 20 s at 4x: drained on time, clock then runs on */

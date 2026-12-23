@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CBITS = os.environ.get("CBITS", os.path.join(HERE, "..", "..", "cbits"))
 BUILD = os.environ.get("BUILD", "/tmp/lazyfin-audio-test")
 MEDIA = os.path.join(BUILD, "media")
-CASES = ["clock", "late", "speed", "end", "seek", "change", "broken", "lost", "found"]
+CASES = ["clock", "codecs", "late", "speed", "end", "seek", "change", "broken", "lost", "found"]
 
 
 def build():

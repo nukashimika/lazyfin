@@ -26,12 +26,12 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 - [x] **N10** As a developer, I want the FFmpeg libraries built into the project, so that the engine can be worked on · devops · 3 pts, proposed
   - `scripts/ci.sh` builds C with `-Wall -Wextra -Werror` and Haskell with `-Werror`; a missing library fails at configure with its name. Shown: `ci.sh` passes; a missing library stops dependency resolution naming the pkg-config package
-- [ ] **N11** As a user, I want a local file's picture in the terminal · **Review** · graphics · 8 pts
+- [x] **N11** As a user, I want a local file's picture in the terminal · graphics · 8 pts
   - H.264 MKV and MP4 and the demo clips play in Ghostty through the existing Kitty path at source rate (30 fps fixture, at least 25 shown, no blank samples); aspect ratio includes sample aspect and rotation; attached cover art is not treated as video
-  - Left: seeing the demo clips play in Ghostty on the native engine, possible since N35
-- [ ] **N12** As a user, I want playback to start, end and fail cleanly · **Review** · graphics · 8 pts
+  - Checked 2026-12-23: demo clips play on the native engine in Ghostty on a virtual display, moving, no blank shot
+- [x] **N12** As a user, I want playback to start, end and fail cleanly · graphics · 8 pts
   - `StartPlayer` contract holds: returns promptly, exactly one `Ended`, last; end of file is `Finished`, quit is `Stopped`, unreadable or corrupt input is `Failed`; quit returns within 2 s even while blocked on input; 100 start/stop cycles leak no memory, threads, descriptors or `/dev/shm` objects
-  - Left: counting `/dev/shm` objects across start/stop cycles
+  - Checked 2026-12-23: 12 play/stop cycles in the app: 0 `/dev/shm` objects after each stop and after quit; threads and descriptors flat from cycle 3. Engine cycles are covered by the `cycles` case
 - [x] **N13** As a user, I want the picture to follow the window size · graphics · 2 pts
   - After resize, frames are rendered at the new size under the current cap; position and pause unchanged; a slow terminal drops frames without slowing playback
   - Checked 2026-12-23: engine `paused` case (resize keeps position and pause); `GraphicsSpec` slow terminal
@@ -41,13 +41,14 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 ## Sprint 2: audio and A/V sync
 
-- [ ] **N20** As a user, I want to hear the file · **Doing** · audio · 5 pts
-  - AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); output goes to the system default device only (stakeholder decision; choosing a device is not required). Left: fixtures for the codecs not generated yet (E-AC-3, DTS, TrueHD, Opus, Vorbis)
+- [x] **N20** As a user, I want to hear the file · audio · 5 pts
+  - AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); output goes to the system default device only (stakeholder decision; choosing a device is not required).
+  - Checked 2026-12-23: all nine formats decode to audible 440 Hz (`audio_test.c` `codecs`). Checked on decoded samples, not by capture on a sink; the path after decoding is the same for every format
 - [x] **N21** As a user, I want sound and picture in step · audio · 8 pts
   - `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms
-- [ ] **N22** As a user, I want music without a video surface · **Review** · audio · 1 pts
+- [x] **N22** As a user, I want music without a video surface · audio · 1 pts
   - `playAudioOnly` draws nothing, including embedded cover art; song duration and end are reported; queue advances
-  - Left: the queue advancing after a song, seen on the native engine
+  - Checked 2026-12-23: `--demo` song on a virtual display: no video surface, the next song starts by itself (sound not checked there)
 - [x] **N23** As a user, I want playback to survive the sound device · audio · 3 pts
   - No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays. Accepted on N27's evidence (qa, private null sinks) and the engine cases without audio
 - [x] **N24** As a user with surround speakers, I want every channel on its own speaker · audio · 3 pts, proposed
@@ -71,15 +72,15 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [x] **N30** As a user, I want to pause and seek · audio, graphics · 8 pts
   - `TogglePause`, `SetPaused`, `SeekBy`, `SeekTo` work, also while paused (new picture shown); absolute seek and resume start land within 1 s on a long-GOP file; repeated key presses stay responsive; seeking past the end is `Finished`; sync holds after seek and pause
   - Checked 2026-12-23: engine `seek` and `wake` cases, `NativeSpec`; sync after pause and seek in `av.py` (N21)
-- [ ] **N31** As a user, I want volume, mute and speed · **Review** · audio · 5 pts
+- [x] **N31** As a user, I want volume, mute and speed · audio · 5 pts
   - Volume 0-100 with mpv's cubic loudness curve; muted reports 0; `SetVolume` unmutes; speed 0.25-4 keeps pitch and sync under 80 ms at 1.5x
-  - Left: nothing checks that pitch holds at other speeds
+  - Checked 2026-12-23: pitch stays at 440 Hz at 0.25, 1.5 and 4 times speed (`audio_test.c` `speed`)
 - [x] **N32** As a user, I want the controls to show what is really happening · tui · 5 pts, proposed
   - Status carries position, duration (none for live), pause, speed, volume, tracks, chapter; position never reports 0 before a resume point loads or after a failed load; updates on change and about once a second
   - Checked 2026-12-23: `NativeSpec` status cases, engine `seek` case; unknown duration reads as none
-- [ ] **N33** As a user, I want chapters · **Review** · tui · 2 pts, proposed
+- [x] **N33** As a user, I want chapters · tui · 2 pts, proposed
   - Keys and list work with server chapters; without them the keys step through the file's own; stepping back more than 3 s into a chapter returns to its start
-  - Left: stepping through a file's own chapters (no server chapters) is coded, not tested. Server chapters and `b` pass `chapters.py`
+  - Checked 2026-12-23: `NativeSpec` steps through a file's own chapters; server chapters and `b` pass `chapters.py`
 - [ ] **N34** As a user, I want the native player behind every existing control · **Review** · tui · 5 pts, proposed
   - Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf`
   - Left: remote commands, autoplay, SIGTERM/SIGHUP and return-after-failure on the native engine. `e2e.sh check` passes
@@ -100,9 +101,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 - [x] **N41** As a user, I want my token to stay between me and my server · jellyfin · 5 pts
   - Certificate and host name verified on **every** request including HLS playlists, segments and keys (self-signed fixture fails as `TlsFailure`-like message); network input cannot open `file:` or other local protocols; the header is never sent to another origin by redirect or playlist entry; `test/engine/leaks.py` passes with the engine's command (then added to `scripts/ci.sh`)
-- [ ] **N40** As a user, I want to direct play from my server · **Doing** · jellyfin · 3 pts
+- [x] **N40** As a user, I want to direct play from my server · jellyfin · 3 pts
   - Static stream plays over HTTP and HTTPS with the `Authorization` header; resume and seek use range requests; no token in URL, argv, logs or errors (`api_key` stripped)
-  - 2026-12-23: stakeholder played *The Room* from their server and it resumes. Left: seek, HTTPS and the token check against a real server
+  - 2026-12-23: stakeholder played *The Room* from their server it resumes and seeking works; their server is reachable only on their own network. HTTPS and the token checks are covered on fake servers. Played on the native engine (stakeholder)
 - [ ] **N42** As a user, I want direct stream and transcoding · **Todo** · jellyfin · 5 pts
   - HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; the play method is not shown (stakeholder, 2026-12-23); changing audio or subtitle restarts at the same position
   - **Takes time**: the engine already plays HLS test streams; needs resume, seek, live and track restarts checked
@@ -123,9 +124,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 ## Sprint 5: subtitles, tracks, hardware, performance
 
-- [ ] **N56** As a user, I want text subtitles · **Review** · graphics · 8 pts
+- [x] **N56** As a user, I want text subtitles · graphics · 8 pts
   - SRT, VTT, mov_text and ASS/SSA (styles and embedded fonts) show at the right time, also after seek and while paused
-  - Left: VTT, mov_text and embedded fonts have no test; SRT and ASS pass
+  - Checked 2026-12-23: `subs_check.c` shows VTT, mov_text and a font carried by the file; SRT and ASS as before
 - [x] **N51** As a user, I want picture subtitles · graphics · 5 pts
   - PGS, DVD and DVB subtitles show, scaled with the picture
   - Checked 2026-12-23: `bitmap` case: PGS, DVD, DVB and external PGS
@@ -137,8 +138,12 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [ ] **N54** As a user, I want hardware decoding where it works · **Review** · graphics · 5 pts
   - Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak
   - Left: sync and leak comparison with hardware decoding on
+- [ ] **N69** As a user, I want the video work done on my GPU · **Todo** · graphics · 8 pts, proposed
+  - Decoding, scaling and HDR tone mapping run on the GPU where there is one, with today's CPU path as the fallback; CPU use measured before and after. Frames still reach the terminal through the CPU
+  - **Takes time**: stakeholder request, 2026-12-23. Candidate: FFmpeg's `libplacebo` filter for scaling and tone mapping; check first that GPU decoding is actually used
 - [ ] **N55** As a user, I want heavy files to play · **Doing** · graphics · 8 pts
   - 1080p H.264 and HEVC at source rate in software on this machine; 4K and 10-bit/HDR measured and recorded, HDR tone-mapped to SDR; frames dropped before audio suffers; CPU and memory compared with mpv
+  - 2026-12-23, stakeholder: 1080p is the target (their server and monitor do not do 4K); generated files are enough
   - 2026-12-23: HDR10 tone-mapped by FFmpeg `zscale`/`tonemap`; 4K 24 fps HEVC test clip played at 23 fps, 0/17 blank, lazyfin 830 MB flat, about 4.5 cores (virtual display, silent output)
   - Left: a real film, sync under load, 1080p figures, frame dropping before audio suffers
 

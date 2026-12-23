@@ -46,6 +46,41 @@ static long effect(lf_engine *e, int id, double seconds, uint8_t *with) {
   return differ(plain, with);
 }
 
+/* The paused picture of `file` at 2 s with subtitle `id`; `off` gets it without one. */
+static const char *auth; /* over HTTP the server wants it */
+static long shown(const char *file, const lf_subtitle_source *external, int id, uint8_t *with) {
+  lf_config c = {.url = file, .auth_header = auth, .speed = 1, .paused = 1, .video_width = 640, .video_height = 640,
+                 .subtitles = external, .subtitle_count = external != NULL};
+  int error;
+  lf_engine *e = lf_open(&c, &error);
+  if (!e) return -1;
+  settle(e, plain);
+  long on = effect(e, id, 2, with);
+  if (effect(e, id, 3.5, rgb) != 0) on = -2; /* still there after the line ended */
+  lf_close(e);
+  return on;
+}
+
+static void other_kinds(const char *base) {
+  static char video[600], vtt[600], movtext[600], font[600], nofont[600];
+  static uint8_t with_font[sizeof rgb], without[sizeof rgb];
+  snprintf(video, sizeof video, "%s/sync.mkv", base);
+  snprintf(vtt, sizeof vtt, "%s/external.vtt", base);
+  snprintf(movtext, sizeof movtext, "%s/movtext.mp4", base);
+  snprintf(font, sizeof font, "%s/font.mkv", base);
+  snprintf(nofont, sizeof nofont, "%s/nofont.mkv", base);
+  lf_subtitle_source web = {vtt, "Web", "eng"};
+  long n = shown(video, &web, 1, rgb);
+  CHECK(n > 200, "VTT: %ld", n);
+  n = shown(movtext, NULL, 1, rgb);
+  CHECK(n > 200, "mov_text: %ld", n);
+  n = shown(font, NULL, 1, with_font);
+  CHECK(n > 200, "embedded font: %ld", n);
+  n = shown(nofont, NULL, 1, without);
+  CHECK(n > 200, "same line without the font: %ld", n);
+  CHECK(differ(with_font, without) > 200, "the embedded font was not used");
+}
+
 int main(int argc, char **argv) {
   static char media[600], srt[600], ass[600], gone[600];
   const char *base = argc > 2 ? argv[2] : argv[1];
@@ -107,6 +142,8 @@ int main(int argc, char **argv) {
   CHECK(differ(plain, first) > 200, "subtitle chosen at open");
   lf_close(bare);
   lf_close(e);
+  auth = c.auth_header;
+  other_kinds(base);
   printf("%d failures\n", failures);
   return failures != 0;
 }

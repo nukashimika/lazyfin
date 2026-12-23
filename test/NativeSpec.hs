@@ -194,6 +194,12 @@ spec = describe "Playback.Native" $ do
       playerCommand player Quit
       timeout 2000000 (playerWait player) >>= (`shouldSatisfy` isJust)
 
+  it "steps through the file's own chapters when the server has none" $ fixture "tracks.mkv" $ \file -> do
+    (_, es) <- real file 0 [ChapterStep 1, ChapterStep 1, Quit]
+    -- Chapters start at 0, 6.7 and 13.3 s; playing on alone would reach neither.
+    positions es `shouldSatisfy` any (\p -> p >= 6 && p < 9)
+    last (positions es) `shouldSatisfy` (>= 13)
+
   it "goes on drawing in a box too small for a picture" $ fixture "sync.mkv" $ \file -> do
     (pictures, es) <- realIn (1, 1) file 18 []
     pictures `shouldSatisfy` (> 0)

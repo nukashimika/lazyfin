@@ -126,6 +126,29 @@ def build(out):
            "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:"
            "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400",
            p("hdr.mkv"))
+    # Three seconds of 440 Hz in each audio format people's files use.
+    for name, codec in (("aac.mka", "aac"), ("ac3.mka", "ac3"), ("eac3.mka", "eac3"), ("dts.mka", "dca"),
+                        ("truehd.mka", "truehd"), ("flac.mka", "flac"), ("mp3.mka", "libmp3lame"),
+                        ("opus.mka", "libopus"), ("vorbis.mka", "libvorbis")):
+        ffmpeg(*tone(440, seconds=3), "-ac", "2", "-strict", "-2", "-c:a", codec, p("codec-" + name))
+
+    srt_path = p("external.srt")
+    ffmpeg("-i", srt_path, p("external.vtt"))
+    ffmpeg(*VIDEO, "-i", srt_path, "-map", "0", "-map", "1", *X264, "-c:s", "mov_text", p("movtext.mp4"))
+    # A font only the file has: a system one under a new family name of the same length.
+    with open(subprocess.check_output(["fc-match", "-f", "%{file}", "DejaVu Sans Mono"], text=True), "rb") as f:
+        font = f.read()
+    for encoding in ("utf-16-be", "latin-1"):
+        font = font.replace("DejaVu Sans Mono".encode(encoding), "Lazyfin Tst Mono".encode(encoding))
+    with open(p("own.ttf"), "wb") as f:
+        f.write(font)
+    with open(p("external.ass"), encoding="utf-8") as f:
+        styled = f.read().replace("Style: Default,Arial,", "Style: Default,Lazyfin Tst Mono,")
+    assert "Lazyfin Tst Mono" in styled
+    with open(p("own.ass"), "w", encoding="utf-8") as f:
+        f.write(styled)
+    for name, attach in (("font.mkv", ["-attach", p("own.ttf"), "-metadata:s:t", "mimetype=font/ttf"]), ("nofont.mkv", [])):
+        ffmpeg(*VIDEO, "-i", p("own.ass"), "-map", "0", "-map", "1", *X264, "-c:s", "ass", *attach, p(name))
     ffmpeg("-i", p("sync.mkv"), "-c", "copy", p("sync.mp4"))
     ffmpeg(*VIDEO, "-vf", "setsar=2", *X264, p("anamorphic.mkv"))
     ffmpeg("-display_rotation", "90", "-i", p("sync.mp4"), "-c", "copy", p("rotated.mp4"))
