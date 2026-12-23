@@ -94,7 +94,7 @@ spec = describe "Jellyfin" $ do
     chooseStreams defaultPrefs defaultOptions streams `shouldBe` (Nothing, Just (-1))
     chooseStreams defaultPrefs{prefAudioLanguage = Just "fre", prefSubtitles = True, prefSubtitleLanguage = Just "ger"} defaultOptions streams
       `shouldBe` (Just 2, Just 4)
-    chooseStreams defaultPrefs (PlayOptions (Just 1) (Just 3) False) streams `shouldBe` (Just 1, Just 3)
+    chooseStreams defaultPrefs (PlayOptions (Just 1) (Just 3) False Nothing) streams `shouldBe` (Just 1, Just 3)
 
   it "maps stream indexes to mpv track ids on direct play, and back" $ do
     Right p <- plan (Just 2, Just 4) <$> load "playbackinfo.json"
@@ -220,6 +220,9 @@ spec = describe "Jellyfin" $ do
     report ReportStarted (status 600 [track AudioTrack 2])
     report ReportProgress (status 700 [track AudioTrack 2]){statusPaused = True}
     report ReportStopped (status 800 [])
+    -- A chapter or a remote command names the position; the saved one is 600.
+    Right (asked, _) <- preparePlayback reopened episode defaultOptions{optStart = Just 50}
+    playStart asked `shouldBe` 50
     Right (restart, failing) <- preparePlayback reopened episode{itemPosition = 0} defaultOptions
     playStart restart `shouldBe` 0
     failing ReportFailed (status 0 [])

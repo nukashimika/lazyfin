@@ -326,9 +326,11 @@ static void rotate(const uint8_t *from, int stride, int w, int h, int turns, uin
     }
 }
 
-/* PQ or HLG, which look washed out when shown as they are. */
+/* PQ or HLG, which look washed out when shown as they are, or Dolby Vision:
+ * profile 5 declares no transfer and comes out green without its metadata. */
 static int is_hdr(const AVFrame *f) {
-  return f->color_trc == AVCOL_TRC_SMPTE2084 || f->color_trc == AVCOL_TRC_ARIB_STD_B67;
+  return f->color_trc == AVCOL_TRC_SMPTE2084 || f->color_trc == AVCOL_TRC_ARIB_STD_B67 ||
+         av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA);
 }
 
 /* A graph from frames like f, through `chain`, to RGB24. NULL: it cannot be built. */

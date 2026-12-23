@@ -17,7 +17,7 @@ import Data.ByteString.Builder
 import Data.Char (ord)
 import Data.IORef
 import Data.List (find, nub, nubBy, sortOn)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Semigroup (stimes)
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -131,7 +131,7 @@ mockBackendIn dir = do
                     Left (_ :: IOException) -> pure (Left (NotAllowed ("cannot write the demo video to " <> T.pack dir)))
                     Right media ->
                       pure . Right $
-                        ( mockRequest media p options it (if itemPosition wanted > 0 then itemPosition it else 0)
+                        ( mockRequest media p options it (fromMaybe (if itemPosition wanted > 0 then itemPosition it else 0) (optStart options))
                         , \state status ->
                             if state == ReportFailed || itemKind it == Channel
                               then pure ()

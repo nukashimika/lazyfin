@@ -183,7 +183,7 @@ choiceMenu env v c = case (vPlace v, vDetails v) of
         check (isNothing (effectiveSubtitle prefs' d opts)) "Off" (set (\o -> o{optSubtitleStream = Just (-1)}))
           : [check (fmap streamIndex (effectiveSubtitle prefs' d opts) == Just (streamIndex s)) (clean (streamLabel s)) (set (\o -> o{optSubtitleStream = Just (streamIndex s)})) | s <- streams SubtitleTrack]
     CChapters ->
-      openMenu "Chapters" [detail (clean (chapterName ch)) (clock (chapterStart ch)) (playOne env opts False item{itemPosition = chapterStart ch}) | ch <- detailChapters d]
+      openMenu "Chapters" [detail (clean (chapterName ch)) (clock (chapterStart ch)) (playOne env opts{optStart = Just (chapterStart ch)} False item) | ch <- detailChapters d]
     where
       streams k = [s | s <- detailStreams d, streamKind s == k]
   _ -> pure ()

@@ -8,7 +8,7 @@ import Control.Monad
 import Control.Monad.IO.Class
 import Data.IORef
 import Data.List (findIndex)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.Random (newStdGen)
@@ -55,7 +55,8 @@ startCurrent env opts fromStart =
       post env (Msg (started env i r))
       pure r
     liftIO (modifyIORef (starts env) (starting :))
-    modify $ \st -> st{playing = Just (Playing i item Nothing Nothing Nothing [] opts False), notice = Nothing}
+    -- A requested start position is for this play only, not for what follows.
+    modify $ \st -> st{playing = Just (Playing i item Nothing Nothing Nothing [] opts{optStart = Nothing} False), notice = Nothing}
     syncQueue)
 
 -- | Start the current entry again, from where it is, with other options.
@@ -64,7 +65,7 @@ restartWith env opts =
   gets playing >>= mapM_ (\p -> do
     let position = maybe (itemPosition (pItem p)) statusPosition (pStatus p)
     patchItem (itemId (pItem p)) (\i -> i{itemPosition = position})
-    startCurrent env opts False)
+    startCurrent env opts{optStart = Just position} False)
 
 withPlaying :: Int -> (Playing -> Maybe Playing) -> M ()
 withPlaying i f = modify $ \st -> case playing st of
@@ -256,7 +257,7 @@ inTurn earlier next = stopAll 8_000_000 earlier >> next
 -- | What another client asked us to do.
 incoming :: Env -> Incoming -> M ()
 incoming env = \case
-  IncomingPlay items -> playItems env defaultOptions False items 0
+  IncomingPlay items -> playItems env defaultOptions{optStart = itemPosition <$> listToMaybe items} False items 0
   IncomingCommand Quit -> stopPlayback env
   IncomingCommand c -> command c
   IncomingNext -> skipBy env 1

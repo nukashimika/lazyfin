@@ -18,7 +18,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef
 import Data.List (find)
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
@@ -243,7 +243,7 @@ jellyfinBackend dir = do
       obey emit message = case parseMessage message of
         Do incoming -> emit incoming
         PlayItems ids position -> do
-          found <- plainList "/Items" [("ids", T.intercalate "," (map unId ids)), fields]
+          found <- list "/Items" [("ids", T.intercalate "," (map unId ids))]
           case found of
             Right items@(_ : _) -> do
               let ordered = [it | i <- ids, Just it <- [find ((== i) . itemId) items]]
@@ -273,11 +273,11 @@ jellyfinBackend dir = do
                     -- No report will follow, so release an opened live stream here.
                     mapM_ (mapM_ close . mapMaybe sourceLiveStream . infoSources) response
                     pure (Left e)
-                  Right p -> authorized $ \s -> Right <$> ready s prefs it now chapters p
+                  Right p -> authorized $ \s -> Right <$> ready s prefs options it now chapters p
 
       close live = change "POST" "/LiveStreams/Close" [("liveStreamId", live)] Nothing
 
-      ready s prefs wanted now chapters p = do
+      ready s prefs asked wanted now chapters p = do
         let ident = unId (itemId wanted)
             base = sessionServer s
             audio = itemKind wanted == Song
@@ -292,7 +292,7 @@ jellyfinBackend dir = do
               PlayRequest
                 { playUrl = maybe static absolute (planPath p)
                 , playAuthHeader = tokenHeader (sessionToken s)
-                , playStart = if itemPosition wanted > 0 then itemPosition now else 0
+                , playStart = fromMaybe (if itemPosition wanted > 0 then itemPosition now else 0) (optStart asked)
                 , playTitle = displayTitle now
                 , playSubtitles = [sub{subtitleUrl = absolute (subtitleUrl sub)} | sub <- planSubtitles p]
                 , playMethod = planMethod p

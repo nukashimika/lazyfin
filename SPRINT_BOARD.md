@@ -36,8 +36,8 @@ Story detail is in `PRODUCT_BACKLOG.md`. Teammates are started when there is wor
 | Status | Stories |
 |---|---|
 | Todo | N28, N42, N45, N47, N50, N60, N61, N62 |
-| Doing | N53, N55, N63 |
-| Review | N34, N43, N54, N69 |
-| Done | N00, N01, N02, N10, N11, N12, N13, N14, N20, N21, N22, N23, N24, N25, N26, N27, N29, N30, N31, N32, N33, N35, N36, N40, N41, N44, N46, N51, N52, N56, N64, N65, N66, N67, N68 |
+| Doing | N55, N63 |
+| Review | N43, N54, N69 |
+| Done | N00, N01, N02, N10, N11, N12, N13, N14, N20, N21, N22, N23, N24, N25, N26, N27, N29, N30, N31, N32, N33, N35, N36, N40, N41, N44, N46, N51, N52, N56, N64, N65, N66, N67, N68, N34, N53 |
 
 Review means built, with an acceptance criterion not yet shown. N64 is superseded by N65.

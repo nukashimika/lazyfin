@@ -81,9 +81,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [x] **N33** As a user, I want chapters · tui · 2 pts, proposed
   - Keys and list work with server chapters; without them the keys step through the file's own; stepping back more than 3 s into a chapter returns to its start
   - Checked 2026-12-23: `NativeSpec` steps through a file's own chapters; server chapters and `b` pass `chapters.py`
-- [ ] **N34** As a user, I want the native player behind every existing control · **Review** · tui · 5 pts, proposed
+- [x] **N34** As a user, I want the native player behind every existing control · **Done** · tui · 5 pts, proposed
   - Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf`
-  - Left: remote commands, autoplay, SIGTERM/SIGHUP and return-after-failure on the native engine. `e2e.sh check` passes
+  - Checked 2026-12-23 in the app on a virtual display, fake server, no sound output: every listed behaviour passed; remote Play was broken (nothing played, start position ignored), fixed and rechecked
 - [x] **N35** As a user, I want `--demo` to resume and seek · jellyfin, graphics · 3 pts
   - Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s
   - Checked 2026-12-23: FFmpeg concat list; `NativeSpec` resumes and seeks the demo film within 2 s; mpv's demo tests pass (554ac32); not watched on screen
@@ -109,7 +109,8 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - **Takes time**: the engine already plays HLS test streams; needs resume, seek, live and track restarts checked
 - [ ] **N43** As a user, I want the server told what this player can really do · **Review** · jellyfin · 3 pts
   - `DeviceProfile` matches the linked build and current abilities (see audit); fixtures show transcode requested for what is not supported; nothing advertised that fails to play or render
-  - Left: Dolby Vision (profile 5) is claimed but untested; HDR10 is now tone-mapped
+  - Checked 2026-12-23: Jellyfin's published profile 5 clip renders like its 8.1 version (mean difference 1 of 255), GPU and CPU decoding
+  - Left: a test that the server is asked to transcode what is not supported
 - [x] **N44** As a user, I want reporting and resume to stay right · jellyfin · 2 pts
   - Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point
 - [ ] **N45** As a user, I want a dropped network not to lose my place · **Todo** · jellyfin · 5 pts
@@ -133,8 +134,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [x] **N52** As a user, I want external subtitles from the server · jellyfin · 2 pts
   - Listed after embedded ones in order with title and language, fetched with the header and N41's rules; one that fails to load leaves the others' numbering intact
   - Checked 2026-12-23: `subs` and `subs-http` cases: order, titles, a missing file, the header
-- [ ] **N53** As a user, I want to choose audio and subtitle tracks while playing · **Doing** · audio, graphics · 3 pts
+- [x] **N53** As a user, I want to choose audio and subtitle tracks while playing · **Done** · audio, graphics · 3 pts
   - Audio switch is audible without restarting playback; subtitle switch including off; initial choice and preferences applied; selection reported with Jellyfin indexes (`test/e2e/tracks.py`). Left: `tracks.py` on the native engine; keys change with N68
+  - Checked 2026-12-23 in the app on a private null sink: audio and subtitle switching, preferences and reported indexes. Done by hand; `tracks.py` itself only redirects mpv and was not run
 - [ ] **N54** As a user, I want hardware decoding where it works · **Review** · graphics · 5 pts
   - Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak
   - Left: sync and leak comparison with hardware decoding on

@@ -227,11 +227,12 @@ data PlayOptions = PlayOptions
   { optAudioStream :: Maybe Int -- ^ 'streamIndex'
   , optSubtitleStream :: Maybe Int -- ^ 'streamIndex'; -1 for none
   , optForceTranscode :: Bool
+  , optStart :: Maybe Double -- ^ start here, whatever the saved position says
   }
   deriving stock (Eq, Show)
 
 defaultOptions :: PlayOptions
-defaultOptions = PlayOptions Nothing Nothing False
+defaultOptions = PlayOptions Nothing Nothing False Nothing
 
 data ExternalSubtitle = ExternalSubtitle
   { subtitleUrl :: Text
