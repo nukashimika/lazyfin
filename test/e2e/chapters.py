@@ -48,7 +48,7 @@ def main():
             press("next chapter", 200, "period")
             press("previous chapter", 100, "comma")
             # The list opens on the current chapter.
-            press("list, two further down", 250, "C", "Down", "Down", "Return")
+            press("list, two further down", 250, "b", "Down", "Down", "Return")
         finally:
             subprocess.run([rig, "down"], env=env)
     return bool(failed)

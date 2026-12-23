@@ -11,12 +11,14 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 ## Sprint 0: plan
 
-- [ ] **N00** Backlog and integration audit · **Review** · owner · 2 pts, proposed
+- [x] **N00** Backlog and integration audit · owner · 2 pts, proposed
   - Every charter "must not regress" item maps to a story; mpv-specific code listed with `file:line`
+  - Checked 2026-12-23: the audit below lists mpv-tied code with `file:line`; each charter item has a story
 - [x] **N01** Engine architecture · architect · 3 pts
   - `ARCHITECTURE.md` fixes the player boundary, threads, ownership of every FFmpeg object, shutdown order and libraries linked
-- [ ] **N02** Audio and clock design · **Review** · audio · 2 pts
+- [x] **N02** Audio and clock design · audio · 2 pts
   - Output library, master clock, behaviour with no audio stream and with a stalled device are written down
+  - Checked 2026-12-23: `ARCHITECTURE.md` covers output, master clock, no audio stream and stalled device
 
 ## Sprint 1: local video
 
@@ -24,12 +26,16 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - `scripts/ci.sh` builds C with `-Wall -Wextra -Werror` and Haskell with `-Werror`; a missing library fails at configure with its name. Shown: `ci.sh` passes; a missing library stops dependency resolution naming the pkg-config package
 - [ ] **N11** As a user, I want a local file's picture in the terminal · **Review** · graphics · 8 pts
   - H.264 MKV and MP4 and the demo clips play in Ghostty through the existing Kitty path at source rate (30 fps fixture, at least 25 shown, no blank samples); aspect ratio includes sample aspect and rotation; attached cover art is not treated as video
+  - Left: the demo clips, which the native engine cannot play until N35
 - [ ] **N12** As a user, I want playback to start, end and fail cleanly · **Review** · graphics · 8 pts
   - `StartPlayer` contract holds: returns promptly, exactly one `Ended`, last; end of file is `Finished`, quit is `Stopped`, unreadable or corrupt input is `Failed`; quit returns within 2 s even while blocked on input; 100 start/stop cycles leak no memory, threads, descriptors or `/dev/shm` objects
-- [ ] **N13** As a user, I want the picture to follow the window size · **Review** · graphics · 2 pts
+  - Left: counting `/dev/shm` objects across start/stop cycles
+- [x] **N13** As a user, I want the picture to follow the window size · graphics · 2 pts
   - After resize, frames are rendered at the new size under the current cap; position and pause unchanged; a slow terminal drops frames without slowing playback
-- [ ] **N14** As a user, I want other programs unable to make the engine print over my screen or see my files · **Review** · graphics · 1 pts
+  - Checked 2026-12-23: engine `paused` case (resize keeps position and pause); `GraphicsSpec` slow terminal
+- [x] **N14** As a user, I want other programs unable to make the engine print over my screen or see my files · graphics · 1 pts
   - Library logging never reaches stdout or stderr; the engine reads no user configuration file, except the font configuration libass reaches through fontconfig
+  - Checked 2026-12-23: no file or environment reads in `cbits/`; `run.py` fails on any engine output
 
 ## Sprint 2: audio and A/V sync
 
@@ -39,6 +45,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms
 - [ ] **N22** As a user, I want music without a video surface · **Review** · audio · 1 pts
   - `playAudioOnly` draws nothing, including embedded cover art; song duration and end are reported; queue advances
+  - Left: the queue advancing after a song, seen on the native engine
 - [x] **N23** As a user, I want playback to survive the sound device · audio · 3 pts
   - No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays. Accepted on N27's evidence (qa, private null sinks) and the engine cases without audio
 - [x] **N24** As a user with surround speakers, I want every channel on its own speaker · audio · 3 pts, proposed
@@ -58,16 +65,21 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 ## Sprint 3: controls, state and TUI
 
-- [ ] **N30** As a user, I want to pause and seek · **Review** · audio, graphics · 8 pts
+- [x] **N30** As a user, I want to pause and seek · audio, graphics · 8 pts
   - `TogglePause`, `SetPaused`, `SeekBy`, `SeekTo` work, also while paused (new picture shown); absolute seek and resume start land within 1 s on a long-GOP file; repeated key presses stay responsive; seeking past the end is `Finished`; sync holds after seek and pause
+  - Checked 2026-12-23: engine `seek` and `wake` cases, `NativeSpec`; sync after pause and seek in `av.py` (N21)
 - [ ] **N31** As a user, I want volume, mute and speed · **Review** · audio · 5 pts
   - Volume 0-100 with mpv's cubic loudness curve; muted reports 0; `SetVolume` unmutes; speed 0.25-4 keeps pitch and sync under 80 ms at 1.5x
-- [ ] **N32** As a user, I want the controls to show what is really happening · **Review** · tui · 5 pts, proposed
+  - Left: nothing checks that pitch holds at other speeds
+- [x] **N32** As a user, I want the controls to show what is really happening · tui · 5 pts, proposed
   - Status carries position, duration (none for live), pause, speed, volume, tracks, chapter; position never reports 0 before a resume point loads or after a failed load; updates on change and about once a second
+  - Checked 2026-12-23: `NativeSpec` status cases, engine `seek` case; unknown duration reads as none
 - [ ] **N33** As a user, I want chapters · **Review** · tui · 2 pts, proposed
   - Keys and list work with server chapters; without them the keys step through the file's own; stepping back more than 3 s into a chapter returns to its start
+  - Left: stepping through a file's own chapters (no server chapters) is coded, not tested. Server chapters and `b` pass `chapters.py`
 - [ ] **N34** As a user, I want the native player behind every existing control · **Review** · tui · 5 pts, proposed
   - Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf`
+  - Left: remote commands, autoplay, SIGTERM/SIGHUP and return-after-failure on the native engine. `e2e.sh check` passes
 - [ ] **N35** As a user, I want `--demo` to resume and seek · **Todo** · jellyfin, graphics · 3 pts
   - Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s
 - [x] **N36** As a user of a terminal without Kitty graphics, I want `--window` to keep showing video · graphics · 8 pts
@@ -76,6 +88,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - ◔ ◑ ◕ by thirds; ASCII `~` (b8483ea, qa); font falls back for the glyphs
 - [ ] **N68** As a user, I want one key to switch subtitles on, and another to choose · **Review** · main · 2 pts, proposed
   - `c` on/off (last used, else preferred language, else first), `C` list, chapter list moves to `b`. 161/0, `ci.sh` 32/32 (9df1933); not seen on screen, no second reviewer
+  - Left: seeing `c` switch subtitles on screen; `b` passes `chapters.py`
 
 ## Sprint 4: Jellyfin streaming
 
@@ -102,14 +115,18 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 - [ ] **N56** As a user, I want text subtitles · **Review** · graphics · 8 pts
   - SRT, VTT, mov_text and ASS/SSA (styles and embedded fonts) show at the right time, also after seek and while paused
-- [ ] **N51** As a user, I want picture subtitles · **Review** · graphics · 5 pts
+  - Left: VTT, mov_text and embedded fonts have no test; SRT and ASS pass
+- [x] **N51** As a user, I want picture subtitles · graphics · 5 pts
   - PGS, DVD and DVB subtitles show, scaled with the picture
-- [ ] **N52** As a user, I want external subtitles from the server · **Review** · jellyfin · 2 pts
+  - Checked 2026-12-23: `bitmap` case: PGS, DVD, DVB and external PGS
+- [x] **N52** As a user, I want external subtitles from the server · jellyfin · 2 pts
   - Listed after embedded ones in order with title and language, fetched with the header and N41's rules; one that fails to load leaves the others' numbering intact
+  - Checked 2026-12-23: `subs` and `subs-http` cases: order, titles, a missing file, the header
 - [ ] **N53** As a user, I want to choose audio and subtitle tracks while playing · **Doing** · audio, graphics · 3 pts
   - Audio switch is audible without restarting playback; subtitle switch including off; initial choice and preferences applied; selection reported with Jellyfin indexes (`test/e2e/tracks.py`). Left: `tracks.py` on the native engine; keys change with N68
 - [ ] **N54** As a user, I want hardware decoding where it works · **Review** · graphics · 5 pts
   - Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak
+  - Left: sync and leak comparison with hardware decoding on
 - [ ] **N55** As a user, I want heavy files to play · **Todo** · graphics · 8 pts
   - 1080p H.264 and HEVC at source rate in software on this machine; 4K and 10-bit/HDR measured and recorded, HDR tone-mapped to SDR; frames dropped before audio suffers; CPU and memory compared with mpv
 

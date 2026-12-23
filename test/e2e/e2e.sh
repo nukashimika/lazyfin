@@ -85,7 +85,7 @@ check() {
   ffmpeg -loglevel error -y -f x11grab -framerate 60 -video_size 1270x700 -i $DISPLAY+0,20 -t 6 -f framemd5 $d/frames.md5
   local fps n=0 i k s reports bad=()
   fps=$(grep -v '^#' $d/frames.md5 | awk -F, '{gsub(/ /,"",$6); if($6!=p){c++; p=$6}} END{printf "%d", c/6}')
-  for i in 1 2 3 4; do for k in c Escape; do key $k; for s in 1 2; do n=$((n + $(blank))); done; done; done
+  for i in 1 2 3 4; do for k in C Escape; do key $k; for s in 1 2; do n=$((n + $(blank))); done; done; done
   sleep "$1"
   n=$((n + $(blank)))
   reports=$(grep -c . $d/req.log)
