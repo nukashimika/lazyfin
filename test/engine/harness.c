@@ -257,6 +257,76 @@ static void hls_back(const char *url, const char *header) {
   close_quickly(e);
 }
 
+/* A link slower than the media: play stops, fills up and goes on, in stretches
+ * worth watching, never a stutter. Position and sound come from one clock, so a
+ * held clock is what keeps them in step. */
+static void slow(const char *url, const char *header) {
+  lf_config c = config(url);
+  c.auth_header = header;
+  lf_engine *e = open_config(&c);
+  double start = now(), last = 0, moved = 0, since = 0, shortest = 1e9;
+  int stops = 0, held = 0, unflagged = 0, standing = 1;
+  while (status(e).state != LF_ENDED && now() - start < 90) {
+    int w, h;
+    lf_video_next(e, rgb, sizeof rgb, &w, &h, 20);
+    lf_status s = status(e);
+    double t = now();
+    held += s.buffering;
+    CHECK(!s.paused, "buffering shows as a user pause");
+    if (s.position > last + 0.001) {
+      if (standing)
+        since = t;
+      standing = 0, moved = t, last = s.position;
+    } else if (!standing && t - moved > 0.15 && s.state == LF_PLAYING && s.position < s.duration - 1) {
+      standing = 1, stops++;
+      if (stops > 1) /* the first is the opening picture, before the queues fill */
+        shortest = fmin(shortest, moved - since);
+      unflagged += !s.buffering;
+    }
+  }
+  expect_end(e, LF_END_FINISHED);
+  CHECK(stops >= 1 && held, "%d stops, buffering seen %d times", stops, held);
+  CHECK(stops <= 8 && shortest > 0.8 && !unflagged, "%d stops, shortest run %.2f s, %d not buffering",
+        stops, shortest, unflagged);
+  close_quickly(e);
+}
+
+/* A server that goes quiet, or all but: a failure within a minute, where it got to. */
+static void hung(const char *url, const char *header) {
+  lf_config c = config(url);
+  c.auth_header = header;
+  lf_engine *e = open_config(&c);
+  double start = now();
+  pull(e, 55);
+  expect_end(e, LF_END_FAILED);
+  CHECK(now() - start < 50, "took %.0f s", now() - start);
+  CHECK(status(e).position > 0.5 && status(e).position < 8, "ended at %.2f", status(e).position);
+  close_quickly(e);
+}
+
+/* A seek that never loads: whether it times out or the user quits, the place is
+ * where playing stopped, not where the seek was aimed. */
+static void hls_hang(const char *url, const char *header, int quit) {
+  lf_config c = config(url);
+  c.auth_header = header;
+  lf_engine *e = open_config(&c);
+  pull(e, 2);
+  double played = status(e).position;
+  lf_seek(e, 14, 0);
+  pull(e, quit ? 2 : 45);
+  if (quit)
+    lf_stop(e);
+  lf_status s = status(e);
+  CHECK(s.state == LF_ENDED && s.end_reason == (quit ? LF_END_STOPPED : LF_END_FAILED), "state %d, reason %d", s.state, s.end_reason);
+  CHECK(fabs(s.position - played) < 1, "position %.2f after playing to %.2f and seeking to 14", s.position, played);
+  close_quickly(e);
+}
+
+/* Opening the GPU at the menu must not let libva write on it. */
+static void gpu_quiet(void) {
+  lf_gpu_prepare();
+}
+
 static void fails(const char *name) {
   lf_engine *e = open_file(name);
   pulled p = pull(e, 5);
@@ -552,6 +622,7 @@ static void run(const char *name) {
   else if (IS("cycles")) cycles();
   else if (IS("concurrent")) concurrent();
   else if (IS("arguments")) arguments();
+  else if (IS("gpu-quiet")) gpu_quiet();
   else CHECK(0, "no case %s", name);
 }
 
@@ -570,6 +641,9 @@ int main(int argc, char **argv) {
   else if (served && !strcmp(argv[1], "hls-vod")) hls_vod(argv[2], argv[3]);
   else if (served && !strcmp(argv[1], "hls-live")) hls_live(argv[2], argv[3]);
   else if (served && !strcmp(argv[1], "hls-back")) hls_back(argv[2], argv[3]);
+  else if (served && !strcmp(argv[1], "slow")) slow(argv[2], argv[3]);
+  else if (served && !strcmp(argv[1], "hung")) hung(argv[2], argv[3]);
+  else if (served && !strncmp(argv[1], "hls-hang", 8)) hls_hang(argv[2], argv[3], !strcmp(argv[1], "hls-hang-quit"));
   /* The sixth of ten 2 s segments never arrives whole: stop before it, as a failure. */
   else if (served && (!strcmp(argv[1], "hls-gone") || !strcmp(argv[1], "hls-cut")))
     over_network(argv[2], argv[3], LF_END_FAILED, 8, 11);

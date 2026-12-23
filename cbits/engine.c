@@ -14,6 +14,7 @@
 
 #define QUEUE_BYTES (64 * 1024 * 1024)
 #define FETCH_TRIES 3
+#define STALL_SECONDS 30
 #define STREAMS 64
 
 double lf_now(void) {
@@ -41,17 +42,28 @@ static double position(lf_engine *e) {
   if (e->state == LF_PLAYING && !e->seek_pending) {
     double t = lf_clock_get(e->clock, e->serial);
     if (!isnan(t))
-      at = t;
+      at = e->played = t;
   }
   if (e->duration >= 0 && at > e->duration)
     at = e->duration;
   return at > 0 ? at : 0;
 }
 
+/* With the lock held. Buffering holds picture and sound as a pause does. */
+static void hold(lf_engine *e) {
+  int paused = e->paused || e->buffering;
+  lf_clock_set_paused(e->clock, paused);
+  if (e->audio)
+    lf_audio_set_paused(e->audio, paused);
+}
+
 static void end(lf_engine *e, int reason) {
   if (e->state == LF_ENDED)
     return;
-  e->position = reason == LF_END_FINISHED && e->duration >= 0 ? e->duration : position(e);
+  position(e); /* note how far playing got */
+  /* Short of the end the place is what was played, not where a seek that never
+   * loaded was aimed. */
+  e->position = reason == LF_END_FINISHED && e->duration >= 0 ? e->duration : e->played;
   e->state = LF_ENDED;
   e->end_reason = reason;
   news(e);
@@ -84,6 +96,66 @@ void lf_check_finished(lf_engine *e) {
     lf_fail(e, "The stream ended early");
   else
     end(e, LF_END_FINISHED);
+}
+
+/* Seconds and packets a queue holds; 0 for a stream that is not decoded. */
+static int queued(lf_queue *q, int decoded, double *seconds) {
+  int items = 0;
+  size_t bytes;
+  *seconds = 0;
+  if (decoded)
+    lf_queue_stats(q, &items, &bytes, seconds);
+  return items;
+}
+
+/* With the lock held. A network slower than the media: once a decoder has run
+ * out and nothing much is left for the other, hold until the queues are as full
+ * as the demuxer fills them. Not for a file on disk or a live stream, which
+ * arrives no faster than it plays. */
+static void check_buffering(lf_engine *e) {
+  int audio = e->has_audio && e->audio;
+  double vs, as;
+  int vn = queued(e->vq, e->has_video, &vs), an = queued(e->aq, audio, &as);
+  int may = e->state == LF_PLAYING && !e->paused && !e->seek_pending &&
+            e->read_all != e->serial && e->duration >= 0 &&
+            strncmp(e->url, "file:", 5);
+  int now;
+  if (!e->buffering)
+    /* Not before playing has begun: empty queues are how it starts. */
+    now = may && !isnan(lf_clock_get(e->clock, e->serial)) &&
+          ((audio && !an) || (e->has_video && !vn && !e->count)) &&
+          (!audio || (as < 1 && an < 60)) && (!e->has_video || (vs < 1 && vn < 60));
+  else {
+    int video_full = !e->has_video || (vn >= 32 && (vs >= 2 || vn >= 200));
+    int audio_full = !audio || (an >= 32 && (as >= 2 || an >= 200));
+    /* Twice that in one alone: the other track has ended or is sparse. */
+    now = may && !(video_full && audio_full) && vs < 4 && as < 4;
+  }
+  if (now != e->buffering) {
+    e->buffering = now;
+    hold(e);
+    news(e);
+  }
+}
+
+/* With the lock held. A network that goes quiet, or so nearly quiet that the
+ * queues do not fill again in STALL_SECONDS, ends the playback: FFmpeg would
+ * reconnect for ever. A live stream is never ahead, so there any packet counts. */
+static void check_stalled(lf_engine *e) {
+  double seconds;
+  int dry = !queued(e->vq, e->has_video, &seconds) &&
+            !queued(e->aq, e->has_audio && e->audio, &seconds);
+  int waiting =
+      e->state != LF_ENDED && !e->paused && strncmp(e->url, "file:", 5) &&
+      e->read_all != e->serial &&
+      (e->state == LF_OPENING || e->buffering || e->seek_pending ||
+       (dry && (e->duration < 0 || isnan(lf_clock_get(e->clock, e->serial)))));
+  if (!waiting)
+    e->waiting_since = 0;
+  else if (!e->waiting_since)
+    e->waiting_since = lf_now();
+  else if (lf_now() - e->waiting_since > STALL_SECONDS)
+    lf_fail(e, "The stream stalled");
 }
 
 /* ---- Demux -------------------------------------------------------------- */
@@ -309,6 +381,8 @@ static void serve_seek(lf_engine *e, input *in) {
     target = 0;
   unsigned serial = ++e->serial;
   e->position = target;
+  e->buffering = 0;
+  hold(e);
   if (track >= 0) {
     in->audio = track ? audio_stream(in->fmt, track) : -1;
     e->has_audio = in->audio >= 0;
@@ -385,6 +459,11 @@ static void route(lf_engine *e, input *in, AVPacket *pkt, double skip_until) {
                                                              : NULL;
   if (!q)
     return;
+  if (e->duration < 0) {
+    lock(e);
+    e->waiting_since = 0;
+    unlock(e);
+  }
   lf_item item = {.kind = LF_ITEM_PACKET, .time_base = s->time_base, .skip_until = skip_until};
   item.pkt = av_packet_alloc();
   if (!item.pkt)
@@ -609,7 +688,7 @@ lf_engine *lf_open(const lf_config *c, int *error) {
   e->audio_only = c->audio_only;
   e->want_hardware = c->hardware_decode;
   e->want_audio = c->audio_track;
-  e->start = e->position = c->start > 0 ? c->start : 0;
+  e->start = e->position = e->played = c->start > 0 ? c->start : 0;
   e->duration = -1;
   e->paused = !!c->paused;
   e->muted = !!c->muted;
@@ -708,10 +787,13 @@ void lf_close(lf_engine *e) {
 void lf_get_status(lf_engine *e, lf_status *out) {
   memset(out, 0, sizeof *out);
   lock(e);
+  check_buffering(e);
+  check_stalled(e);
   lf_check_finished(e);
+  out->buffering = e->buffering;
   out->state = e->state;
   out->end_reason = e->end_reason;
-  out->position = e->seek_pending ? e->seek_target : position(e);
+  out->position = e->seek_pending && e->state != LF_ENDED ? e->seek_target : position(e);
   out->duration = e->duration;
   out->paused = e->paused;
   out->speed = e->speed;
@@ -761,9 +843,9 @@ void lf_seek(lf_engine *e, double seconds, int relative) {
 void lf_set_paused(lf_engine *e, int paused) {
   lock(e);
   e->paused = !!paused;
-  lf_clock_set_paused(e->clock, e->paused);
-  if (e->audio)
-    lf_audio_set_paused(e->audio, e->paused);
+  if (e->paused)
+    e->buffering = 0;
+  hold(e);
   news(e);
   unlock(e);
 }
@@ -826,6 +908,8 @@ int lf_pcm_read(lf_engine *e, float *out, int max_frames, int channels,
   if (channels < 1 || channels > LF_PCM_MAX_CHANNELS)
     return LF_ERR_ARGUMENT;
   lock(e);
+  check_buffering(e); /* often, also while the demuxer waits for the network */
+  check_stalled(e);
   run_unheard(e);
   unlock(e);
   if (e->audio) {

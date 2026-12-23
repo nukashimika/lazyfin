@@ -95,6 +95,7 @@ static AVBufferRef *shared_vulkan(AVBufferRef *card) {
 }
 
 void lf_gpu_prepare(void) {
+  lf_net_quiet(); /* libva complains through av_log */
   for (int i = 0; i < 2; i++) {
     AVBufferRef *card = shared_device(i);
     if (!card)
@@ -306,7 +307,7 @@ static void take(lf_engine *e) {
   e->current_pts = p->pts;
   e->current_serial = p->serial;
   if (!e->seek_pending)
-    e->position = p->pts;
+    e->position = e->played = p->pts;
   e->head = (e->head + 1) % LF_PICTURES;
   e->count--;
   pthread_cond_broadcast(&e->changed); /* room in the ring */
@@ -344,7 +345,7 @@ static int advance(lf_engine *e, double *due) {
     take(e);
     return 1;
   }
-  if (e->paused)
+  if (e->paused || e->buffering)
     return 0;
   double t = lf_clock_get(e->clock, e->serial);
   if ((lf_sound(e) && stalled(e, t)) || (!lf_sound(e) && isnan(t))) {

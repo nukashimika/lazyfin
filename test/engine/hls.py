@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""hls.py HARNESS vod|live|gap|first|back|gone|cut: serves fixtures/hls the way a Jellyfin transcode does (auth header, master
+"""hls.py HARNESS vod|live|gap|first|back|gone|cut|hang|hang-quit: serves fixtures/hls the way a Jellyfin transcode does (auth header, master
 playlist, queries on every URL) and runs the harness against it. live: no end mark until the playlist,
 which grows a segment a second, is complete. gap, first, back: the sixth, first or sixth segment is refused once.
-gone: the sixth is always refused. cut: its connection always closes halfway."""
+gone: the sixth is always refused. cut: its connection always closes halfway. hang, hang-quit: nothing from the sixth on is ever answered."""
 import os, subprocess, sys, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -49,6 +49,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             file = os.path.join(root, os.path.basename(path))
             code, body = (200, open(file, "rb").read()) if os.path.isfile(file) else (404, b"")
+        if mode.startswith("hang") and path.endswith(".ts") and path >= "index5":
+            time.sleep(3600)
         short, start = False, int((self.headers.get("Range") or "bytes=0-")[6:].split("-")[0])
         if path == broken and (mode == "gone" or (mode in ("gap", "first", "back") and asked.count(path) == 1)):
             code, body = 404, b""
@@ -73,6 +75,7 @@ class Handler(BaseHTTPRequestHandler):
 
 web = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 web.handle_error = lambda *_: None
+web.daemon_threads = True
 threading.Thread(target=web.serve_forever, daemon=True).start()
 code = subprocess.run([harness, "hls-" + mode, f"http://127.0.0.1:{web.server_port}/master.m3u8",
                        server.DEFAULT_AUTH]).returncode

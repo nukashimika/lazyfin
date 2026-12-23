@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 LIBS = "libass libavcodec libavfilter libavformat libavutil libpipewire-0.3 libswresample libswscale".split()
 CASES = """arguments play play-mp4 play-silent play-short-audio play-late-audio play-hevc10 play-hls
 play-ts-change play-flac play-mp3 truncated missing garbage rate paused aspect hdr cover-art tracks stop wake
-stall cycles concurrent hls-vod hls-live hls-gap hls-first hls-back hls-gone hls-cut drop seek estimated-duration subs subs-http bitmap leaks tls audio""".split()
+stall cycles concurrent hls-vod hls-live hls-gap hls-first hls-back hls-gone hls-cut drop slow hung hls-hang hls-hang-quit gpu-quiet seek estimated-duration subs subs-http bitmap leaks tls audio""".split()
 
 
 def main(args):
@@ -57,6 +57,10 @@ def main(args):
     failed = []
     for case in cases:
         env["BUILD"] = os.path.join(out, "audio")  # audio_test.py
+        # A driver that cannot load: libva then has something to say.
+        env.pop("LIBVA_DRIVER_NAME", None)
+        if case == "gpu-quiet":
+            env["LIBVA_DRIVER_NAME"] = "none-such"
         for old in glob.glob(log + ".*"):
             os.remove(old)
         if case == "subs":
@@ -73,6 +77,14 @@ def main(args):
         elif case == "drop":
             web = server.serve(media, drop_after=60000, drops=2)[0]
             argv = [binary, case, f"http://127.0.0.1:{web.server_port}/sync.mkv", server.DEFAULT_AUTH]
+        elif case == "slow":
+            # sync.mkv needs about 6.3 kB/s.
+            web = server.serve(media, rate=4500)[0]
+            argv = [binary, case, f"http://127.0.0.1:{web.server_port}/sync.mkv", server.DEFAULT_AUTH]
+        elif case == "hung":
+            # A second of media, then nothing; each reconnect gets as much again.
+            web = server.serve(media, stall_after=100_000)[0]
+            argv = [binary, case, f"http://127.0.0.1:{web.server_port}/silent.mkv", server.DEFAULT_AUTH]
         elif case.startswith("hls-"):
             argv = [sys.executable, "-I", os.path.join(HERE, "hls.py"), binary, case[4:]]
         elif case == "tls":
@@ -80,7 +92,7 @@ def main(args):
         else:
             argv = [binary, case, media]
         try:
-            r = subprocess.run(argv, env=env, timeout=200 if case in ("cycles", "audio", "subs", "subs-http", "bitmap") or tsan else 40,
+            r = subprocess.run(argv, env=env, timeout=200 if case in ("cycles", "slow", "hung", "hls-hang", "audio", "subs", "subs-http", "bitmap") or tsan else 40,
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
             code, said = r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:

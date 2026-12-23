@@ -186,6 +186,9 @@ drivers: video initialises from a thread other than the one that first initialis
   `SDL_ResumeAudioStreamDevice`. A blocked unsafe call stalls every Haskell thread at the next GC, and then no time
   limit can fire. Executables and tests must be `-threaded` (they are).
 
+**Buffering** (network input of known length): once a decoder has run out and under a second is left for the other,
+picture and sound are held as by a pause until the queues are as full as the demuxer fills them (`lf_status.buffering`).
+
 **End of file** is `Finished` only if the input was really complete. It is `Failed` if `lf_net_failures` grew since
 the last seek (HLS skips a failed segment and reports a normal end), or if it falls more than min(5 s, 10 %) short of
 a known duration. A dropped plain HTTP file already reads as an I/O error.

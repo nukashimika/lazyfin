@@ -6,6 +6,9 @@
 
 typedef struct lf_net lf_net;
 
+/* Silences av_log, process-wide: for what runs before any lf_net_new. */
+void lf_net_quiet(void);
+
 /* url is the main media URL: its origin is the only one that gets the header.
  * auth_header is "Name: value" or NULL. Also silences av_log, process-wide.
  * NULL: CR or LF in the header, or no memory. */

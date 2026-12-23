@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Serves fixtures over HTTP like a Jellyfin that wants its auth header.
 
-  server.py DIR [--port N] [--drop-after BYTES] [--drops K] [--stall-after BYTES]
+  server.py DIR [--port N] [--drop-after BYTES] [--drops K] [--stall-after BYTES] [--rate BYTES]
 
 Prints "PORT OTHERPORT". The required header is $FIXTURE_AUTH ("Name: value"), default below;
 never a real token. stderr logs one line per request: path, range, auth=ok|missing|wrong.
   --drop-after   close the connection after that many body bytes, for the first K requests (default 1)
+  --rate         send that many bytes a second (a link slower than the media)
   --stall-after  send that many bytes, then nothing (tests cancellation and timeouts)
   /redirect/F    302 to F on OTHERPORT, a different origin that logs what reaches it: the token must not
   --self-test    check the above and exit
@@ -16,7 +17,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 DEFAULT_AUTH = 'Authorization: MediaBrowser Token="fixture-not-a-secret"'
 
 
-def serve(root, port=0, drop_after=None, drops=1, stall_after=None, auth=DEFAULT_AUTH, log=None):
+def serve(root, port=0, drop_after=None, drops=1, stall_after=None, auth=DEFAULT_AUTH, log=None, rate=None):
     """Returns (server, other_origin, lines); both run on daemon threads."""
     name, value = auth.split(": ", 1)
     lines, left, lock = [], [drops], threading.Lock()
@@ -73,9 +74,11 @@ def serve(root, port=0, drop_after=None, drops=1, stall_after=None, auth=DEFAULT
                     f.seek(a)
                     todo = b - a + 1 if limit is None else min(limit, b - a + 1)
                     while todo > 0:
-                        chunk = f.read(min(todo, 1 << 16))
+                        chunk = f.read(min(todo, 1 << 16 if rate is None else rate // 20))
                         todo -= len(chunk)
                         self.wfile.write(chunk)
+                        if rate:
+                            time.sleep(len(chunk) / rate)
                 self.wfile.flush()
                 if stall_after is not None and not drop:
                     time.sleep(3600)
@@ -135,11 +138,12 @@ if __name__ == "__main__":
     a.add_argument("--drop-after", type=int)
     a.add_argument("--drops", type=int, default=1)
     a.add_argument("--stall-after", type=int)
+    a.add_argument("--rate", type=int)
     a.add_argument("--self-test", action="store_true")
     o = a.parse_args()
     if o.self_test:
         sys.exit(self_test())
     server, other, _ = serve(o.dir, o.port, o.drop_after, o.drops, o.stall_after,
-                             os.environ.get("FIXTURE_AUTH", DEFAULT_AUTH), sys.stderr)
+                             os.environ.get("FIXTURE_AUTH", DEFAULT_AUTH), sys.stderr, o.rate)
     print(server.server_port, other.server_port, flush=True)
     threading.Event().wait()

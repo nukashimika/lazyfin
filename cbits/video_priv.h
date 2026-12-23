@@ -56,7 +56,10 @@ struct lf_engine {
   char error[160];
   double duration;
   double position; /* what to report while the clock cannot say */
+  double played;   /* the last media time shown or heard: the resume point */
+  double waiting_since; /* for the network; 0: not waiting */
   int paused, muted, volume;
+  int buffering; /* waiting for the network: held like a pause */
   double speed;
   unsigned serial;
   int seek_pending, track_pending;

@@ -114,17 +114,16 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - Checked 2026-12-23: a test holds the claimed subtitle formats, so the server converts the rest; video and audio are claimed whole, FFmpeg decodes them
 - [x] **N44** As a user, I want reporting and resume to stay right · jellyfin · 2 pts
   - Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point
-- [ ] **N45** As a user, I want a dropped network not to lose my place · **Doing** · jellyfin · 5 pts
+- [x] **N45** As a user, I want a dropped network not to lose my place · **Done** · jellyfin · 5 pts
   - Short outage is bridged by reconnect; a stall ends in `Failed` within 60 s; a truncated stream is `Failed`, never `Finished` (no false watched mark or autoplay); the same for a missing HLS segment, which FFmpeg skips and then ends normally; quit stays under 2 s meanwhile
-  - **No clear idea yet**: reconnecting is routine, but FFmpeg silently skips a missing HLS segment and we have no settled way to catch that
   - 2026-12-23: short drops reconnect and a lost HLS piece is fetched again, then `Failed` with the place kept. A live stream cannot go back, so it only ends `Failed`
-  - Left: stall ends `Failed` within 60 s; quit under 2 s during a drop (tester)
+  - 2026-12-23: a stalled or lost stream ends Failed in 30-51 s with the last played position kept; quit 0.2-0.75 s (test/e2e/net.py, fake server)
 - [x] **N46** As a user with an expired session, I want to be asked to sign in · jellyfin · 2 pts
   - 401 on PlaybackInfo shows sign-in with "Session expired"; 401 on the media stream fails playback and the following reload reaches the same screen; no retry loop
   - Checked 2026-12-23: fake server with `E2E_EXPIRE=info` and `=stream`, native engine: both reach "Session expired", no retry loop
-- [ ] **N47** As a user, I want starting and seeking over the network to be quick and smooth · **Todo** · graphics · 5 pts
+- [x] **N47** As a user, I want starting and seeking over the network to be quick and smooth · **Done** · graphics · 5 pts
   - Read-ahead is bounded in memory; on a local stub, picture within 3 s of play and of a seek; a link slower than the bitrate pauses and recovers in sync
-  - **Takes time**: a bounded read-ahead buffer with pause and refill
+  - 2026-12-23: a link slower than the video now pauses, refills and resumes in sync (engine case `slow`); start about 0.1 s on a local fake server
 
 ## Sprint 5: subtitles, tracks, hardware, performance
 
@@ -162,9 +161,9 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 - [x] **N61** Leaks and resources · **Done** · qa · 5 pts, proposed
   - 20-minute soak and repeated seek, resize, track switch and next/previous: growth under 50 MB over the last 10 minutes; sanitizer run of the C code clean
   - Checked 2026-12-23: 20-minute soak flat over the last 10 minutes with `malloc_trim` in `lf_close` (measured in a probe with the same call); engine cases clean under ASan, LSan and UBSan. About 5 KB per 6 minutes leaks inside NVIDIA's decoder library
-- [ ] **N62** Network failure suite · **Todo** · qa · 3 pts, proposed
+- [x] **N62** Network failure suite · **Done** · qa · 3 pts, proposed
   - Server gone at start, mid-play, during seek and during report: clear outcome, no hang, resume point kept
-  - **Takes time**: a fake server that fails at each stage
+  - 2026-12-23: test/e2e/net.py fails the server at each stage; the defects it found are fixed. Fake server only. A server gone mid-play ends on "Server unreachable"
 - [ ] **N63** Packaging and docs · **Doing** · devops · 1 pts, proposed
   - README lists build and run dependencies and drops mpv settings; limitations updated; FFmpeg and libass licence obligations noted
   - Left: drop the mpv settings and dependency, after N50. Dependencies, limitations and licences are in the README

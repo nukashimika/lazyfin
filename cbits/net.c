@@ -143,9 +143,11 @@ static void quiet(void *ctx, int level, const char *fmt, va_list args) {
     tls_error = 1;
 }
 
+void lf_net_quiet(void) { av_log_set_callback(quiet); }
+
 lf_net *lf_net_new(const char *url, const char *auth_header) {
   /* FFmpeg logs URLs and request headers, and the terminal is the UI's. */
-  av_log_set_callback(quiet);
+  lf_net_quiet();
   if (auth_header && strpbrk(auth_header, "\r\n"))
     return NULL;
   lf_net *net = av_mallocz(sizeof *net);
