@@ -22,7 +22,6 @@ import Data.Semigroup (stimes)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding (encodeUtf8)
 import Data.Time (UTCTime (..), addUTCTime, getCurrentTime)
 import Data.Word (Word32)
 import Jellyfin.Client (displayTitle)
@@ -143,20 +142,25 @@ mockBackendIn dir = do
       }
 
 -- | What the demo plays: a ten second clip repeated to half an hour (three
--- minutes for a song). mpv can seek in this, unlike a generated av:// source.
+-- minutes for a song), as an FFmpeg concat list, which both players can seek in.
 demoMedia :: FilePath -> Bool -> IO Text
 demoMedia dir song = do
-  let path = dir </> if song then "demo.wav" else "demo.y4m"
-  there <- doesFileExist path
-  unless there $ do
-    createDirectoryIfMissing True dir
-    -- Renamed into place, so a half-written clip is never played.
-    (partial, h) <- openBinaryTempFile dir "demo.part"
-    (hPutBuilder h (if song then tone else picture) >> hClose h >> renameFile partial path)
-      `onException` (hClose h >> removeFile partial)
-  let name = T.pack path
-      segment = "%" <> T.pack (show (BS.length (encodeUtf8 name))) <> "%" <> name <> ",0,10"
-  pure ("edl://" <> T.intercalate ";" (replicate (if song then 18 else 180) segment))
+  let clip = if song then "demo.wav" else "demo.y4m"
+      list = dir </> if song then "demo-song.ffconcat" else "demo-film.ffconcat"
+      -- Named relative to the list: FFmpeg refuses absolute paths in one.
+      entry = "file " <> clip <> "\nduration 10\n"
+  createDirectoryIfMissing True dir
+  writeOnce (dir </> clip) (if song then tone else picture)
+  writeOnce list (string7 (concat ("ffconcat version 1.0\n" : replicate (if song then 18 else 180) entry)))
+  pure (T.pack list)
+  where
+    -- Renamed into place, so a half-written file is never played.
+    writeOnce path contents = do
+      there <- doesFileExist path
+      unless there $ do
+        (partial, h) <- openBinaryTempFile dir "demo.part"
+        (hPutBuilder h contents >> hClose h >> renameFile partial path)
+          `onException` (hClose h >> removeFile partial)
 
 -- | Ten seconds of colour bars with a white band crossing them, as YUV4MPEG2.
 picture :: Builder

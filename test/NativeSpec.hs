@@ -5,8 +5,12 @@ import Control.Monad
 import Data.ByteString qualified as BS
 import Data.IORef
 import Data.String (fromString)
+import Jellyfin.Mock (mockBackendIn)
+import System.FilePath ((</>))
+import System.Posix.Temp (mkdtemp)
+import Control.Exception (bracket)
 import Data.Maybe (isJust)
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -169,6 +173,26 @@ spec = describe "Playback.Native" $ do
     [statusPaused x | Status x <- es] `shouldSatisfy` or
     last (positions es) `shouldSatisfy` (\p -> p > 2.9 && p < 3.1)
     last es `shouldBe` Ended Stopped
+
+  it "resumes and seeks in the demo's film" $
+    bracket (getTemporaryDirectory >>= \t -> mkdtemp (t </> "lazyfin-demo-")) removeDirectoryRecursive $ \dir -> do
+      backend <- mockBackendIn dir
+      Right resumable <- resumeItems backend
+      film : _ <- pure [i | i <- resumable, itemName i == "Paper Lanterns"]
+      Right (asked, _) <- preparePlayback backend film defaultOptions
+      seen <- newIORef []
+      -- Somewhere to draw: the demo film has no sound.
+      let output = Sink (pure (320, 180)) (\_ -> pure ()) (pure ())
+      player <- startNativeWith defaultNativeConfig {sink = Just output, hardwareDecode = False, nullAudio = True} asked (\e -> modifyIORef' seen (<> [e]))
+      let reaches from = timeout 2000000 (let go = do
+                                                 ps <- positions <$> readIORef seen
+                                                 unless (any (\p -> p > from && p < from + 10) ps) (threadDelay 50000 >> go)
+                                           in go)
+      reaches (playStart asked) `shouldReturn` Just ()
+      playerCommand player (SeekTo 1200)
+      reaches 1200 `shouldReturn` Just ()
+      playerCommand player Quit
+      timeout 2000000 (playerWait player) >>= (`shouldSatisfy` isJust)
 
   it "goes on drawing in a box too small for a picture" $ fixture "sync.mkv" $ \file -> do
     (pictures, es) <- realIn (1, 1) file 18 []

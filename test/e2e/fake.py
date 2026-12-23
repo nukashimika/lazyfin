@@ -69,6 +69,13 @@ class H(BaseHTTPRequestHandler):
             log.write(f"{p} ticks={j.get('PositionTicks')} paused={j.get('IsPaused')}\n")
         if 'Subtitles' in p:
             return self.reply(200, load('sub.srt', srv))
+        # E2E_EXPIRE=info|stream: the session ends when that is first asked for.
+        where = os.environ.get('E2E_EXPIRE')
+        if where and (p.endswith('/PlaybackInfo') if where == 'info' else p.startswith('/Videos/') and 'Subtitles' not in p):
+            self.server.expired = True
+        if getattr(self.server, 'expired', False) and not p.startswith(('/System/', '/Users/Authenticate')):
+            log.write(f"401 {p}\n")
+            return self.reply(401)
         if '/Images/' in p:
             return self.reply(200, load('poster.png', srv))
         if p.startswith('/Videos/'):
@@ -78,6 +85,7 @@ class H(BaseHTTPRequestHandler):
                  '/UserItems/Resume': json.dumps({'Items': [movie, ep], 'TotalRecordCount': 2}).encode(),
                  '/Items/Latest': b'[]'}
         if p.startswith('/Users/Authenticate'):
+            self.server.expired = False
             return self.reply(200, load('authentication.json'))
         if p in table:
             return self.reply(200, table[p])
