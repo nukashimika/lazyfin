@@ -62,7 +62,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N40 | As a user, I want to direct play from my server | jellyfin | 3 | Doing | Static stream plays over HTTP and HTTPS with the `Authorization` header; resume and seek use range requests; no token in URL, argv, logs or errors (`api_key` stripped) |
 | N42 | As a user, I want direct stream and transcoding | jellyfin | 5 | Todo | HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; method shown; changing audio or subtitle restarts at the same position |
 | N43 | As a user, I want the server told what this player can really do | jellyfin | 3 | Todo | `DeviceProfile` matches the linked build and current abilities (see audit); fixtures show transcode requested for what is not supported; nothing advertised that fails to play or render |
-| N44 | As a user, I want reporting and resume to stay right | jellyfin | 2 | Todo | Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point |
+| N44 | As a user, I want reporting and resume to stay right | jellyfin | 2 | Done | Start, progress, stop and failed reports as today, including the 10 s heartbeat of progress and flush before `Ended`; a failure never moves the resume point |
 | N45 | As a user, I want a dropped network not to lose my place | jellyfin | 5 | Todo | Short outage is bridged by reconnect; a stall ends in `Failed` within 60 s; a truncated stream is `Failed`, never `Finished` (no false watched mark or autoplay); the same for a missing HLS segment, which FFmpeg skips and then ends normally; quit stays under 2 s meanwhile |
 | N46 | As a user with an expired session, I want to be asked to sign in | jellyfin | 2 | Todo | 401 on PlaybackInfo shows sign-in with "Session expired"; 401 on the media stream fails playback and the following reload reaches the same screen; no retry loop |
 | N47 | As a user, I want starting and seeking over the network to be quick and smooth | graphics | 5 | Todo | Read-ahead is bounded in memory; on a local stub, picture within 3 s of play and of a seek; a link slower than the bitrate pauses and recovers in sync |
@@ -97,11 +97,9 @@ N64 (SDL2 binding, plan `MIGRATION_PLAN.md`) is superseded by N65: window and so
 | N64 | As a developer, I want `--window` written against the Haskell `sdl2` library instead of our C, so that the project has no SDL code of its own in C | graphics | 5p | Done | Reviewer `qa`. `scripts/ci.sh` passes; on a virtual display: open, picture, resize, pause, seek, fullscreen and back, `q`, close button and SIGTERM work, with a stopped report sent; an unopenable display ends in `Failed`; no `SDL_` call, `SDL.h` or pkg-config `sdl2` remains in the repository's code |
 | N65 | As a developer, I want window and sound output on `sdl3-hs` | graphics, audio, devops | 8p | Doing | Reviewer `qa`. Window and sound through `vendor/sdl3-hs`; `scripts/ci.sh` passes; N36 window list rerun; sync check (N21) passes on SDL3, then `libpulse` leaves the build; no test can reach the real sound card |
 
-**Evidence after the SDL3 move (uncommitted, unreviewed).** `-Werror` build, 145 examples, 0 failures (`tui`, MSG-0077).
-`audio`: `device.py` 12/12, `multichannel.py` 4/4, `audio_test.py` passed on private null sinks (MSG-0076).
-`graphics`: window rig on a virtual display, SDL dummy audio; tiny-window freeze fixed (MSG-0072). No full
-`scripts/ci.sh`, end-to-end or sync run on SDL3 is recorded; `libpulse` is still linked. The N21 pass on libpulse does
-not carry over. Nothing was heard on real hardware.
+**Evidence after the SDL3 move.** Committed in fb68edc; `qa` PASS with limits (MSG-0085): `ci.sh` 32/32 and 146/0,
+audio tests on private null sinks, window on a virtual display. Sync (N21) on SDL3: one run passed, one failed under
+load (MSG-0088); `libpulse` is still linked. Nothing has been tried on real hardware or a real server.
 
 ## Scope rulings (Scrum Master)
 
@@ -154,3 +152,26 @@ those are not carried over.
 | `test/GraphicsSpec.hs` | Frame cases follow the new hand-off |
 | `test/e2e/e2e.sh:51`, `av.py:84-134`, `tracks.py:52`, `chapters.py:28` | `MPV_ARGS` (looping, silent or capture sink) needs a test-only equivalent |
 | `README.md:3-11, 29-34, 47` | N63 |
+
+## Hardware checklist (stakeholder)
+
+Real speakers, screen and Jellyfin server. In the project directory, run `LAZYFIN_ENGINE=native cabal run lazyfin`
+in Ghostty or kitty and sign in (`--demo` does not play on the native engine yet). For each step note pass or fail;
+for a failure, what you saw, and the file's codecs. None of this has been tried on real hardware or a real server.
+
+| # | Do | Expected |
+|---|---|---|
+| 1 | Play a film (`p`) | Picture and sound within a few seconds; no stray text on screen |
+| 2 | `space`, `[`, `]`, `{`, `}`, `-`, `+`, `m` | Each acts at once; sound and position follow |
+| 3 | Watch someone talking: at the start, after a pause, after a seek, at 1.5x (`>`) | Lips and voice agree each time |
+| 4 | As 3, after 20 minutes | Still agree |
+| 5 | Only if sound is late (Bluetooth, HDMI): `S` > Audio delay, negative value, play again | Sync improves; a positive value makes it worse |
+| 6 | Play music | Sound, no picture or window; next track follows |
+| 7 | Play a film with several audio and subtitle tracks: `a`, `c`, subtitles off | The choice takes effect at the same position |
+| 8 | Stop halfway (`s`), check the Jellyfin web client, then `p` again | Server shows the position; playback resumes there |
+| 9 | `S` > Max bitrate, set low, play a film; pause, seek | Server dashboard shows a transcode; it plays, pauses and seeks |
+| 10 | Quit, then `LAZYFIN_ENGINE=native cabal run lazyfin -- --window`; play a film | A window of ours with picture, subtitles and right aspect |
+| 11 | In the window: `space`, left, right, `f`, maximize then `f`, resize, `q`; play again and close it | Pause and seek work (up and down do nothing yet); picture follows the size; closing stops and saves the position |
+| 12 | With `--window`, play music | No window |
+| 13 | Unplug or switch off the output device during a film, wait 10 s, plug it back (**N27, not built yet: run once it is**) | Picture goes on; banner appears; sound returns in sync and the banner goes |
+| 14 | Start a film with no output device, then connect one (**N27, as above**) | Banner; then sound without restarting playback |
