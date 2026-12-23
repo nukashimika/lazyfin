@@ -118,11 +118,11 @@ themeMap noColor rich n
         ]
 
 data Glyphs = Glyphs
-  { gCursor, gWatched, gPartial, gFavorite, gPlaying, gPaused, gDone, gTodo :: Text
+  { gCursor, gWatched, gQuarter, gHalf, gMost, gFavorite, gPlaying, gPaused, gDone, gTodo :: Text
   , gEllipsis, gCrumb, gSep, gMask, gRecord, gOn, gOff, gDescending, gAscending, gRule, gMore, gHeld, gTimes, gBlock, gHead :: Text
   }
 
 -- | 'True' for ASCII only. Every glyph is one column wide.
 glyphs :: Bool -> Glyphs
-glyphs False = Glyphs "▌" "✓" "◐" "★" "▶" "‖" "━" "─" "…" " › " "  ·  " "•" "●" "●" "○" "↓" "↑" "│" "›" "›" "×" "█" "●"
-glyphs True = Glyphs ">" "v" "~" "*" ">" "=" "=" "-" "~" " > " "  |  " "*" "R" "x" "." "v" "^" "|" ">" "-" "x" "#" "o"
+glyphs False = Glyphs "▌" "✓" "◔" "◑" "◕" "★" "▶" "‖" "━" "─" "…" " › " "  ·  " "•" "●" "●" "○" "↓" "↑" "│" "›" "›" "×" "█" "●"
+glyphs True = Glyphs ">" "v" "~" "~" "~" "*" ">" "=" "=" "-" "~" " > " "  |  " "*" "R" "x" "." "v" "^" "|" ">" "-" "x" "#" "o"

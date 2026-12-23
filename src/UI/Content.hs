@@ -310,7 +310,11 @@ stateMark :: Look -> Item -> Text
 stateMark lk i
   | itemKind i == Program = if isJust (itemTimerId i) then gRecord (g lk) else " "
   | itemPlayed i = gWatched (g lk)
-  | itemPosition i > 0 = gPartial (g lk)
+  | itemPosition i > 0 = case itemRuntime i of
+      Just d
+        | 3 * itemPosition i < d -> gQuarter (g lk)
+        | 3 * itemPosition i >= 2 * d, d > 0 -> gMost (g lk)
+      _ -> gHalf (g lk)
   | otherwise = " "
 
 -- | Outside its own list an item needs its series or artist to be recognised.

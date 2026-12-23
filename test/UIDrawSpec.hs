@@ -54,7 +54,7 @@ spec = do
 
   it "marks selection, progress, watched and favorite without colour" $ do
     let screen' = render (120, 35) st
-    mapM_ (screen' `shouldContain`) ["▌◐ Half", "✓ Seen", "★", "50m left"]
+    mapM_ (screen' `shouldContain`) ["▌◑ Half", "✓ Seen", "★", "50m left"]
 
   it "keeps the sidebar at every size" $
     mapM_ (\size -> mapM_ (render size st `shouldContain`) ["Home", "Movies", "Settings"]) sizes
@@ -76,6 +76,14 @@ spec = do
         home = (showing [ItemRow long]){dest = DHome}
         at w = render (w, 20) home{views = [v{vPlace = PHome} | v <- views home]}
     mapM_ (\w -> at w `shouldContain` T.unpack (itemName long)) [60, 70, 100]
+
+  it "fills the partly-watched mark with the share watched" $ do
+    let at position runtime = render (120, 35) (showing [ItemRow partial{itemPosition = position, itemRuntime = runtime}])
+        of6000 position = at position (Just 6000)
+    mapM_
+      (\(position, mark) -> of6000 position `shouldContain` (mark <> " Half"))
+      [(1, "◔"), (1999, "◔"), (2000, "◑"), (3999, "◑"), (4000, "◕"), (5999, "◕")]
+    at 3000 Nothing `shouldContain` "◑ Half"
 
   it "gives the panel focus only when there is something to scroll" $ do
     let l = layout st{termSize = (120, 35)}

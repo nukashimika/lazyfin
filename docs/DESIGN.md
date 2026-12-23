@@ -127,10 +127,10 @@ Key *accent bold*, label *muted* and capitalised. Only keys that do something fo
 ## 4. Rows and tiles
 
 ```
-▌◐ The Long Voyage Home                       2019  2h 14m
+▌◔ The Long Voyage Home                       2019  2h 14m
 ```
 
-- Column 1 marker (§7), column 2 state: `✓` watched, `◐` partly watched, `▶`/`‖` playing/paused, `●` recording scheduled. Favorite is `★`, the first meta field. Watched rows are not greyed.
+- Column 1 marker (§7), column 2 state: `✓` watched, `◔` `◑` `◕` partly watched (below a third, below two thirds, above; `◑` if the runtime is unknown), `▶`/`‖` playing/paused, `●` recording scheduled. Favorite is `★`, the first meta field. Watched rows are not greyed.
 - Title takes all remaining width. Meta is right-aligned *muted*; fields drop, lowest priority first, until the title fits; only then `…`. At least 2 spaces between.
 - Meta by kind, highest priority first: film: year, duration. Series/season/box set: `12 new`, year. Episode in its season: title `3. Name`, meta duration; elsewhere title `Series · Name`, meta `S1 E3`. Song: duration, artist. Album: artist, year. Programme: title `20:00–21:00  Name`.
 - Continue watching: meta is an 8-cell progress bar and time left in a fixed 11-cell field, so bars line up.
@@ -293,7 +293,7 @@ All one column wide.
 | Meaning | Unicode | ASCII |
 |---|---|---|
 | focus / unfocused cursor | `▌` `›` | `>` `-` |
-| watched / partial | `✓` `◐` | `v` `~` |
+| watched / partial | `✓` `◔` `◑` `◕` | `v` `~` |
 | playing / paused / recording | `▶` `‖` `●` | `>` `=` `R` |
 | favorite | `★` | `*` |
 | on / off | `●` `○` | `x` `.` |
