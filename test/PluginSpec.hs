@@ -375,6 +375,28 @@ spec = describe "plugins" $ do
         typed hooks "a" number "good"
         next >>= (`shouldBe` IncomingMessage "two: good")
 
+  it "keeps web requests from a plugin until its sites are approved" $
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      old <- lookupEnv "XDG_DATA_HOME"
+      setEnv "XDG_DATA_HOME" dir
+      flip finally (maybe (unsetEnv "XDG_DATA_HOME") (setEnv "XDG_DATA_HOME") old) $ do
+        writeFile (dir </> "a.lua") $
+          "-- site: api.example.com\n\
+          \lazyfin.on('launch', function() lazyfin.notify(select(2, lazyfin.web({ url = 'https://api.example.com/' }))) end)\n"
+        program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+        host <- loadPlugins program ["--plugin-host"] dir
+        flip finally (closePlugins host) $ do
+          said <- newChan
+          onNotice host (writeChan said)
+          timeout 5000000 (readChan said) `shouldReturn` Just "its sites are not approved in Settings"
+          let hooks = interfaceHooks host
+              sites = map pluginSites <$> listPlugins hooks
+          sites `shouldReturn` [[("api.example.com", False)]]
+          approveSites hooks "a" ["api.example.com"] `shouldReturn` Right ()
+          sites `shouldReturn` [[("api.example.com", True)]]
+          approveSites hooks "a" [] `shouldReturn` Right ()
+          sites `shouldReturn` [[("api.example.com", False)]]
+
   it "can see the queue, add to it and step through it" $ do
     mock <- mockBackend
     item : _ <- either (fail . show) pure =<< resumeItems mock

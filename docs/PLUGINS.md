@@ -57,6 +57,8 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.list(title, {items, show, open, actions})` | A list, narrowed with `/`; `actions = { d = {"Remove", fn} }` adds a key. A row from `show` may have `detail` and `poster` (an item id), shown beside the list on terminals with graphics |
 | `lazyfin.prompt(label, fn, {secret = true})`, `confirm(question, fn)` | A line of text; yes or no |
 | `lazyfin.theme(name, colours)` | Offers a theme in Settings (see below) |
+| `lazyfin.web{url, method, headers, body, retry}` | A request to one of the plugin's [sites](#web-requests): `status`, `headers`, `body` |
+| `lazyfin.rest(base, headers)` | A client for an API at `base`: see [Web requests](#web-requests) |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
 
@@ -77,6 +79,42 @@ Each plugin runs in a process of its own, started from the Lazyfin program and
 killed if it hangs. It never holds your Jellyfin token, and costs about 16 MB of
 memory of its own. The two exchange lines of
 JSON over the process's input and output.
+
+## Web requests
+
+A plugin names the sites it talks to in the comments at the top of its file:
+
+```lua
+-- site: api.example.com
+-- home site: nas.local:8443
+```
+
+Names are exact (no wildcards) and the port is 443 unless given. In Settings, "Send data to" approves the
+whole list; a site added later needs approval again, and until then every request fails. An approved site
+receives whatever the plugin sends it.
+
+Only HTTPS is used, with certificates checked against the system's. A redirect may go only to a listed
+site, and on another one the plugin's headers are dropped (but `Accept`, `Accept-Language`, `Content-Type`
+and `User-Agent`). Local and reserved addresses are refused except for a `home site`; a home device with a
+public address is not recognised as local. No token, cookie or proxy is added.
+
+`lazyfin.web` takes `url` and optionally `method` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`),
+`headers`, `body` and `retry`. Any HTTP status is an answer; `nil` and a message mean there was none.
+Response header names are lower case. Bodies are text: bytes that are not UTF-8 are replaced.
+
+```lua
+local api = lazyfin.rest("https://api.example.com/v1", { ["Api-Key"] = lazyfin.secret("key") })
+local found, why, status = api.get("search", { q = "heat" })
+api.post("seen", { id = 12 })
+```
+
+The client has `get(path, query)`, `delete(path, query)`, `post(path, body, query)`, `put` and `patch`. A
+table body is sent as JSON. A 2xx answer gives the decoded JSON, the text if it is not JSON, or `true` if
+empty; anything else gives `nil`, a message and the status.
+
+Limits: 10 seconds a try, 256 MiB each way (after decompression), 5 redirects. A `GET` or `HEAD` with `retry`
+(as `rest` sets) is tried twice more on 429 or 503 when `Retry-After` is at most 30 seconds. The plugin
+gets no other events while it waits.
 
 ## Design rule for screens (not built)
 
@@ -145,14 +183,14 @@ cannot be written this way.
 - [x] Library: search, browse, next up, play, mark watched
 - [x] JSON
 - [x] Secret settings
-- [ ] Web requests, made by Lazyfin and never by the plugin:
-  - [ ] the file declares its sites; approved once, and again if the list grows
-  - [ ] HTTPS only; redirects stay on approved sites
-  - [ ] home network addresses blocked unless allowed
-  - [ ] the Jellyfin token is never attached
-  - [ ] limits on time and response size
-  - [ ] the approval says the site receives whatever the plugin sends
-- [ ] REST helper on top of web requests (`lazyfin.rest`): base address and headers set once, query and JSON
+- [x] Web requests, made by Lazyfin and never by the plugin:
+  - [x] the file declares its sites; approved once, and again if the list grows
+  - [x] HTTPS only; redirects stay on approved sites
+  - [x] home network addresses blocked unless allowed
+  - [x] the Jellyfin token is never attached
+  - [x] limits on time and response size
+  - [x] the approval says the site receives whatever the plugin sends
+- [x] REST helper on top of web requests (`lazyfin.rest`): base address and headers set once, query and JSON
       encoding, failures as `nil` and a message, retry of reads when the server says to wait
 - [x] Themes: a plugin can supply colours (symbols stay the user's)
 - [x] Add a subtitle file to what is playing

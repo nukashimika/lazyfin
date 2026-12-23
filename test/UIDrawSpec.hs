@@ -57,7 +57,7 @@ spec = do
     mapM_ (screen' `shouldContain`) ["▌◑ Half", "✓ Seen", "★", "50m left"]
 
   it "lists plugins and their state in the settings" $ do
-    let rows = settingRows allowed Nothing [PluginInfo "scrobble" PluginFailed [] []]
+    let rows = settingRows allowed Nothing [PluginInfo "scrobble" PluginFailed [] [] []]
         screen' = render (120, 35) (showing rows){dest = DSettings}
     mapM_ (screen' `shouldContain`) ["Plugins", "scrobble            Failed", "Reload"]
 

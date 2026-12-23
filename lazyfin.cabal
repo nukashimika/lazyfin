@@ -59,9 +59,10 @@ common shared
 library
   import:         shared
   hs-source-dirs: src
-  build-depends:  sdl3, hslua-core >=2.3 && <2.4
+  build-depends:  sdl3, hslua-core >=2.3 && <2.4, case-insensitive, crypton-connection, data-default, network-uri
   exposed-modules:
     Plugin
+    Plugin.Web
     Core.Queue
     Core.Session
     Core.Types
@@ -153,6 +154,7 @@ test-suite spec
     JellyfinSpec
     NativeSpec
     PluginSpec
+    PluginWebSpec
     PlaybackSpec
     QueueSpec
     SessionSpec

@@ -47,6 +47,7 @@ import System.Process hiding (runCommand)
 import System.Timeout (timeout)
 
 import Core.Types
+import Plugin.Web
 import UI.Browse (browseUpTo)
 import UI.Keys (builtinKey)
 import Jellyfin.Config (writePrivate)
@@ -57,6 +58,7 @@ limit = 2000000
 
 data Host = Host
   { folder :: FilePath
+  , web :: Net
   , command :: (FilePath, [String]) -- ^ how to run one plugin, less its file
   , loaded :: IORef [Loaded]
   , managing :: MVar () -- ^ held while plugins are started or stopped
@@ -89,8 +91,9 @@ on. @program@ and @args@ run 'pluginProcess' on the file named after them.
 -}
 loadPlugins :: FilePath -> [String] -> FilePath -> IO Host
 loadPlugins program args dir = do
+  net <- newNet
   host <-
-    Host dir (program, args)
+    Host dir net (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
       <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef (pure ())
   scan host >>= writeIORef (loaded host)
@@ -255,12 +258,52 @@ listing host =
       Just r -> (\broken -> if broken then PluginFailed else PluginOn) <$> readIORef (failed r)
     kept <- withMVar (vault host) $ \_ -> secretsFile (name l) >>= readStore
     offered <- readIORef (commands host)
+    sites <- declaredBy host (name l)
+    agreed <- approvedSites (name l)
     pure $
       PluginInfo
         (name l)
         state
         [(Key.toText k, v /= Null) | Right o <- [kept], (k, v) <- KeyMap.toList o]
-        [c | state == PluginOn, (plugin, c, _) <- offered, plugin == name l])
+        [c | state == PluginOn, (plugin, c, _) <- offered, plugin == name l]
+        [(siteName s, null (unapproved agreed [s])) | s <- either (const []) id sites])
+
+-- | The sites a plugin's file names.
+declaredBy :: Host -> Text -> IO (Either Text [Site])
+declaredBy host plugin =
+  either (\(_ :: IOException) -> Left "its file cannot be read") declaredSites
+    <$> try (B.readFile (folder host </> T.unpack plugin <> ".lua"))
+
+-- | What the user agreed to, per plugin; out of the plugins' reach.
+approvalsFile :: IO FilePath
+approvalsFile = getXdgDirectory XdgData "lazyfin/approved.json"
+
+approvedSites :: Text -> IO [Text]
+approvedSites plugin = do
+  kept <- approvalsFile >>= readStore
+  pure $ case KeyMap.lookup (Key.fromText plugin) <$> kept of
+    Right (Just v) | Success names <- fromJSON v -> names
+    _ -> []
+
+storeApproval :: Host -> Text -> [Text] -> IO (Either Text ())
+storeApproval host plugin names = withMVar (vault host) $ \_ -> do
+  path <- approvalsFile
+  readStore path >>= \case
+    Left why -> pure (Left why)
+    Right kept -> writeSecrets path (KeyMap.insert (Key.fromText plugin) (toJSON names) kept)
+
+-- | A web request, for a plugin whose whole list of sites is approved.
+webFor :: Host -> Text -> Text -> IO Value
+webFor host plugin question = do
+  sites <- declaredBy host plugin
+  agreed <- approvedSites plugin
+  got <- case sites of
+    Left why -> pure (Left why)
+    Right [] -> pure (Left "this plugin names no sites")
+    Right named
+      | null (unapproved agreed named) -> webQuestion (web host) named question
+      | otherwise -> pure (Left "its sites are not approved in Settings")
+  pure $ either (\why -> object ["failure" .= why]) (\v -> object ["reply" .= v]) got
 
 -- | One file per plugin, apart from what the plugin itself may read and write.
 secretsFile :: Text -> IO FilePath
@@ -306,6 +349,7 @@ interfaceHooks host =
     , commandKeys = keysNow host
     , watchOffers = \changed -> writeIORef (repaint host) changed >> changed
     , setSecret = storeSecret host
+    , approveSites = storeApproval host
     , itemSelected = browsed "select"
     , itemOpened = browsed "open"
     , runCommand = \plugin c -> tellPlugin host plugin "command" ["name" .= c]
@@ -406,6 +450,7 @@ answer host plugin = \case
     pure $ object ["reply" .= object ["items" .= map (object . itemEntry) items, "current" .= (at + 1)]]
   other
     | Just key <- T.stripPrefix "secret:" other -> secret host plugin key
+    | Just request <- T.stripPrefix "web:" other -> webFor host plugin request
     | otherwise ->
         readIORef (signedIn host) >>= \case
           Nothing -> pure $ object ["failure" .= ("not signed in" :: Text)]
@@ -949,3 +994,4 @@ prelude =
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
   \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
   \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme = nil\n"
+  <> webPrelude
