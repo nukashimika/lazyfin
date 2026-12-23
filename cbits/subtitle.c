@@ -46,7 +46,7 @@ struct lf_subs {
   ASS_Library *library;
   ASS_Renderer *renderer; /* made at first use, after the fonts are in */
   int count;
-  slot slots[];
+  slot **slots; /* each stays put; the array of them grows, under the lock */
 };
 
 static size_t cue_bytes(const cue *c) {
@@ -66,12 +66,38 @@ static void quiet(int level, const char *format, va_list args, void *data) {
   (void)level, (void)format, (void)args, (void)data;
 }
 
+int lf_subs_reserve(lf_subs *s, int count) {
+  int enough = 1;
+  pthread_mutex_lock(&s->lock);
+  if (count > s->count) {
+    slot **grown = realloc(s->slots, (size_t)count * sizeof *grown);
+    if (grown)
+      s->slots = grown;
+    while (grown && s->count < count && (grown[s->count] = calloc(1, sizeof **grown)))
+      s->count++;
+    enough = s->count >= count;
+  }
+  pthread_mutex_unlock(&s->lock);
+  return enough;
+}
+
+/* For callers that do not hold the lock. */
+static slot *slot_at(lf_subs *s, int i) {
+  pthread_mutex_lock(&s->lock);
+  slot *found = s->slots[i];
+  pthread_mutex_unlock(&s->lock);
+  return found;
+}
+
 lf_subs *lf_subs_new(int count) {
-  lf_subs *s = calloc(1, sizeof *s + (size_t)count * sizeof *s->slots);
+  lf_subs *s = calloc(1, sizeof *s);
   if (!s)
     return NULL;
-  s->count = count;
   pthread_mutex_init(&s->lock, NULL);
+  if (!lf_subs_reserve(s, count)) {
+    lf_subs_free(s);
+    return NULL;
+  }
   s->library = ass_library_init();
   if (!s->library) {
     lf_subs_free(s);
@@ -85,13 +111,15 @@ void lf_subs_free(lf_subs *s) {
   if (!s)
     return;
   for (int i = 0; i < s->count; i++) {
-    if (s->slots[i].track)
-      ass_free_track(s->slots[i].track);
-    for (int c = 0; c < s->slots[i].cue_count; c++)
-      cue_free(&s->slots[i].cues[c]);
-    free(s->slots[i].cues);
-    avcodec_free_context(&s->slots[i].codec);
+    if (s->slots[i]->track)
+      ass_free_track(s->slots[i]->track);
+    for (int c = 0; c < s->slots[i]->cue_count; c++)
+      cue_free(&s->slots[i]->cues[c]);
+    free(s->slots[i]->cues);
+    avcodec_free_context(&s->slots[i]->codec);
+    free(s->slots[i]);
   }
+  free(s->slots);
   if (s->renderer)
     ass_renderer_done(s->renderer);
   if (s->library)
@@ -126,7 +154,7 @@ void lf_subs_open(lf_subs *s, int i, const AVCodecParameters *par, AVRational ti
   ASS_Track *track = text ? ass_new_track(s->library) : NULL;
   if (track && c->subtitle_header)
     ass_process_codec_private(track, (const char *)c->subtitle_header, c->subtitle_header_size);
-  s->slots[i] = (slot){.track = track, .codec = c};
+  *s->slots[i] = (slot){.track = track, .codec = c};
   pthread_mutex_unlock(&s->lock);
 }
 
@@ -231,7 +259,7 @@ static int feed_pictures(lf_subs *s, slot *to, const AVSubtitle *sub, long long 
 }
 
 int lf_subs_feed(lf_subs *s, int i, const AVPacket *pkt, double showing) {
-  slot *to = &s->slots[i];
+  slot *to = slot_at(s, i);
   if (!to->codec || pkt->pts == AV_NOPTS_VALUE)
     return 0;
   AVSubtitle sub;
@@ -274,7 +302,7 @@ int lf_subs_feed(lf_subs *s, int i, const AVPacket *pkt, double showing) {
 static void load_lines(lf_subs *s, int i, AVFormatContext *fmt, AVPacket *pkt) {
   if (fmt->nb_streams && fmt->streams[0]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
     lf_subs_open(s, i, fmt->streams[0]->codecpar, fmt->streams[0]->time_base);
-    s->slots[i].whole = 1;
+    slot_at(s, i)->whole = 1;
     while (av_read_frame(fmt, pkt) >= 0) {
       if (pkt->stream_index == 0)
         lf_subs_feed(s, i, pkt, 0);
@@ -339,7 +367,7 @@ int lf_subs_load_text(lf_subs *s, int i, const uint8_t *data, size_t size) {
   else
     av_free(buffer);
   avio_context_free(&io);
-  return s->slots[i].codec != NULL;
+  return slot_at(s, i)->codec != NULL;
 }
 
 /* libass gives coverage maps in one colour each, inside the frame. */
@@ -420,11 +448,11 @@ static void draw_cues(const slot *from, long long at, uint8_t *rgb, int width, i
 
 void lf_subs_draw(lf_subs *s, int i, double seconds, uint8_t *rgb, int width, int height) {
   pthread_mutex_lock(&s->lock);
-  ASS_Track *track = s->slots[i].track;
+  ASS_Track *track = s->slots[i]->track;
   /* The half millisecond keeps a line that starts with this picture. */
   long long at = (long long)(seconds * 1000 + 0.5);
   if (!track)
-    draw_cues(&s->slots[i], at, rgb, width, height);
+    draw_cues(s->slots[i], at, rgb, width, height);
   if (track && !s->renderer && (s->renderer = ass_renderer_init(s->library)))
     ass_set_fonts(s->renderer, NULL, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
   if (track && s->renderer) {

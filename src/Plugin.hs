@@ -33,9 +33,10 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import qualified Data.Vector as V
 import GHC.Clock (getMonotonicTimeNSec)
 import qualified HsLua.Core as Lua
-import System.Directory (doesDirectoryExist, listDirectory)
+import System.Directory
+  (XdgDirectory (XdgData), createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getXdgDirectory, listDirectory, renameFile)
 import System.Exit (ExitCode (ExitFailure))
-import System.FilePath (takeBaseName, takeExtension, (</>))
+import System.FilePath (takeBaseName, takeDirectory, takeExtension, (</>))
 import System.IO
 import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (sigKILL, signalProcess)
@@ -118,8 +119,14 @@ serve host name program args queue =
                   | KeyMap.member "done" said -> pure True
                   | Just why <- field said "error" -> False <$ off why
                   | Just question <- field said "ask" -> answer host question >>= send >> heard remaining
+                  | Just seconds <- field said "timer"
+                  , Just ident <- field said "id" -> later seconds (ident :: Int) >> heard remaining
                   | otherwise -> obey said >> heard remaining
                 Nothing -> False <$ off "it made no sense"
+          -- Queued like any event; dropped if the plugin is gone by then.
+          later seconds ident = void . forkIO $ do
+            threadDelay (round (max 0 (min 1e12 seconds) * 1000000 :: Double)) -- the cap only keeps Int from overflowing
+            writeChan queue (Just (eventMessage "timer" ["id" .= ident]))
           events =
             readChan queue >>= mapM_ (\message -> do
               send message
@@ -290,6 +297,8 @@ pluginProcess file = do
     now <- readIORef running
     when (before /= 0 && before == now) $ exitImmediately (ExitFailure 1)
   l <- Lua.newstate
+  directory <- getXdgDirectory XdgData "lazyfin/plugins"
+  let stored = directory </> takeBaseName file <> ".json"
   let begin = atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= writeIORef running
       -- Waiting for Lazyfin is not the plugin taking too long.
       ask question = do
@@ -317,7 +326,7 @@ pluginProcess file = do
           going <- guarded (for_ (decodeStrict line) dispatch)
           when going serveEvents
   loaded <- guarded $ do
-    setUp ask
+    setUp stored ask
     run prelude "api"
     Lua.liftIO (B.readFile file) >>= \code -> run code (encodeUtf8 (T.pack (takeBaseName file)))
   when loaded serveEvents
@@ -328,6 +337,30 @@ pluginProcess file = do
       push event
       push (maybe Null id (KeyMap.lookup "data" message))
       call 2
+
+{- | What a plugin has kept: one JSON file each.
+
+ponytail: read and rewritten whole on every call, and two Lazyfins at once would
+overwrite each other; SQLite if a plugin ever keeps enough to notice.
+-}
+readStore :: FilePath -> IO (Either Text Object)
+readStore path =
+  try (doesFileExist path >>= \there -> if there then eitherDecodeStrict <$> B.readFile path else pure (Right mempty)) >>= \case
+    Left (e :: IOException) -> pure (Left (T.pack (show e)))
+    Right (Left _) -> pure (Left "the stored data is damaged")
+    Right (Right kept) -> pure (Right kept)
+
+-- | Keep a value under a key; 'Null' forgets it.
+writeStore :: FilePath -> Text -> Value -> IO (Either Text ())
+writeStore path key value =
+  readStore path >>= \case
+    Left why -> pure (Left why)
+    Right kept -> do
+      let k = Key.fromText key
+          new = BL.toStrict (encode (if value == Null then KeyMap.delete k kept else KeyMap.insert k value kept))
+      try (createDirectoryIfMissing True (takeDirectory path) >> B.writeFile (path <> ".new") new >> renameFile (path <> ".new") path) >>= \case
+        Left (e :: IOException) -> pure (Left (T.pack (show e)))
+        Right () -> pure (Right ())
 
 push :: Value -> L ()
 push = \case
@@ -412,8 +445,8 @@ call :: Lua.NumArgs -> L ()
 call n = Lua.pcall n 0 Nothing >>= \status -> unless (status == Lua.OK) Lua.throwErrorAsException
 
 -- | The base libraries, less what reaches outside, and the calls into Lazyfin.
-setUp :: (Text -> IO (Either Text Value)) -> L ()
-setUp ask = do
+setUp :: FilePath -> (Text -> IO (Either Text Value)) -> L ()
+setUp stored ask = do
   Lua.openbase
   -- These only push their table: naming it is up to us.
   for_ [("string", Lua.openstring), ("table", Lua.opentable), ("math", Lua.openmath)] $ \(n, open) -> open >> Lua.setglobal n
@@ -449,6 +482,27 @@ setUp ask = do
     Lua.settop 1
     peekJson 100 >>= either failure (\v -> 1 <$ Lua.pushstring (BL.toStrict (encode v)))
   Lua.pushHaskellFunction (Lua.liftIO getPOSIXTime >>= \t -> 1 <$ Lua.pushnumber (realToFrac t)) >> Lua.setglobal "__now"
+  register "__timer" $ do
+    seconds <- Lua.tonumber 1
+    ident <- Lua.tointeger 2
+    for_ ((,) <$> seconds <*> ident) $ \(s, i) ->
+      Lua.liftIO (tell ["timer" .= (realToFrac s :: Double), "id" .= (fromIntegral i :: Int)])
+  function "__store_get" $
+    Lua.tostring 1 >>= \case
+      Nothing -> failure "the key must be a string"
+      Just key ->
+        Lua.liftIO (readStore stored) >>= \case
+          Left why -> failure why
+          Right kept -> success (fromMaybe Null (KeyMap.lookup (Key.fromText (decodeUtf8Lenient key)) kept))
+  function "__store_all" $ Lua.liftIO (readStore stored) >>= either failure (success . Object)
+  function "__store_set" $ do
+    Lua.settop 2
+    key <- Lua.tostring 1
+    value <- peekJson 100
+    case (key, value) of
+      (Nothing, _) -> failure "the key must be a string"
+      (_, Left why) -> failure why
+      (Just k, Right v) -> Lua.liftIO (writeStore stored (decodeUtf8Lenient k) v) >>= either failure (success . Bool . const True)
   function "__ask" $
     Lua.tostring 1 >>= \question ->
       Lua.liftIO (ask (maybe "" decodeUtf8Lenient question)) >>= either failure success
@@ -476,6 +530,15 @@ prelude :: B.ByteString
 prelude =
   "local handlers = { start = {}, progress = {}, pause = {}, resume = {}, ['end'] = {},\n\
   \  track = {}, speed = {}, volume = {}, chapter = {}, launch = {}, quit = {} }\n\
+  \local timers, last = {}, 0\n\
+  \local start, store_get, store_set, store_all = __timer, __store_get, __store_set, __store_all\n\
+  \local function timer(seconds, fn, again)\n\
+  \  if type(seconds) ~= 'number' or type(fn) ~= 'function' then error('a timer takes seconds and a function', 3) end\n\
+  \  last = last + 1\n\
+  \  timers[last] = { fn = fn, again = again and seconds }\n\
+  \  start(seconds, last)\n\
+  \  return last\n\
+  \end\n\
   \lazyfin = {\n\
   \  api = 0,\n\
   \  notify = __notify,\n\
@@ -484,6 +547,10 @@ prelude =
   \    volume = __volume, toggle_mute = __toggle_mute, chapter_by = __chapter_by, audio = __audio,\n\
   \    subtitle = __subtitle, add_subtitle = __add_subtitle },\n\
   \  json = { encode = __encode, decode = __decode },\n\
+  \  storage = { get = store_get, set = store_set, all = store_all },\n\
+  \  after = function(seconds, fn) return timer(seconds, fn, false) end,\n\
+  \  every = function(seconds, fn) return timer(seconds, fn, true) end,\n\
+  \  cancel = function(id) timers[id] = nil end,\n\
   \  on = function(event, fn)\n\
   \    local list = handlers[event]\n\
   \    if not list then error('unknown event ' .. tostring(event), 2) end\n\
@@ -493,7 +560,14 @@ prelude =
   \local ask = __ask\n\
   \function lazyfin.player.state() return ask('state') end\n\
   \function __emit(event, data)\n\
+  \  if event == 'timer' then\n\
+  \    local t = timers[data.id]\n\
+  \    if not t then return end\n\
+  \    if t.again then start(t.again, data.id) else timers[data.id] = nil end\n\
+  \    return t.fn()\n\
+  \  end\n\
   \  for _, fn in ipairs(handlers[event] or {}) do fn(data) end\n\
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
-  \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n"
+  \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
+  \__timer, __store_get, __store_set, __store_all = nil\n"

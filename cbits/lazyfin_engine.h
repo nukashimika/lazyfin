@@ -178,7 +178,7 @@ void lf_set_speed(lf_engine *engine, double speed);
 void lf_set_volume(lf_engine *engine, int percent); /* cubic loudness curve */
 void lf_set_muted(lf_engine *engine, int muted);
 /* Add the contents of an SRT, ASS or WebVTT file to what is playing and show it.
- * Returns its track id, or 0 if it is not such a file or there is no room.
+ * Returns its track id, or 0 if it is not such a file.
  * Call from one thread only. */
 int lf_add_subtitle(lf_engine *e, const char *text, size_t size, const char *title,
                     const char *language);

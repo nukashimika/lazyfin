@@ -38,7 +38,9 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.player.speed(x)`, `volume(percent)`, `toggle_mute()` | Sets speed or volume; mutes or unmutes |
 | `lazyfin.player.audio(id)`, `subtitle(id)` | Selects a track by its `id` in `state().tracks`; `nil` turns it off |
 | `lazyfin.player.chapter_by(n)` | Steps `n` chapters, back if negative |
-| `lazyfin.player.add_subtitle(text, title, language)` | Shows the contents of an SRT, ASS or WebVTT file over what is playing; at most 8 per playback; not with mpv |
+| `lazyfin.player.add_subtitle(text, title, language)` | Shows the contents of an SRT, ASS or WebVTT file over what is playing; not with mpv |
+| `lazyfin.storage.set(key, value)`, `get(key)`, `all()` | Kept between runs, one file per plugin in `~/.local/share/lazyfin/plugins/`; `nil` forgets a key |
+| `lazyfin.after(seconds, fn)`, `every(seconds, fn)`, `cancel(id)` | Timers, in seconds |
 | `lazyfin.json.encode(value)`, `decode(text)` | To and from JSON; `nil` and a message on failure. A table counting from 1 is an array, any other (an empty one too) an object; JSON `null` decodes to `nil` |
 | `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`; `nil` if nothing |
 | `lazyfin.now()` | Seconds since 1970 |
@@ -52,6 +54,23 @@ Each plugin runs in a process of its own, started from the Lazyfin program and
 killed if it hangs. It never holds your Jellyfin token, and costs about 16 MB of
 memory of its own. The two exchange lines of
 JSON over the process's input and output.
+
+## Design rule for screens (not built)
+
+A plugin says what a screen shows and what can be done on it. Lazyfin keeps the cursor, scrolling, search,
+resizing, redraws and key help.
+
+```lua
+lazyfin.list("History", {
+  items   = function() return history:all() end,
+  show    = function(entry) return { title = entry.title, progress = entry.done, poster = entry.id } end,
+  open    = function(entry) lazyfin.play(entry.id) end,
+  actions = { d = { "Remove", function(entry) history:remove(entry.id) end } },
+})
+```
+
+The same style for `prompt`, `confirm` and `overlay`. A lower layer of state and events only if a real plugin
+cannot be written this way.
 
 ## To do
 
@@ -70,7 +89,7 @@ JSON over the process's input and output.
 - [x] pause, seek, stop, notify
 - [x] `end` when Lazyfin is quit during playback
 - [x] IMDb/TMDB ids
-- [ ] Timers (sleep timer, reminders, periodic sync)
+- [x] Timers (sleep timer, reminders, periodic sync)
 - [x] Events for Lazyfin starting and quitting
 - [ ] Browsing events: an item selected or opened
 - [ ] Playback exposed in full:
@@ -87,7 +106,7 @@ JSON over the process's input and output.
 **For complex plugins** (design these against a watch history and a subtitle search, on paper first)
 - [ ] Change data before it is used (`filter`), starting with subtitle lines
 - [x] The current time
-- [ ] Storage per plugin
+- [x] Storage per plugin
 - [ ] List screens with search, posters and progress; prompts
 - [ ] Keys, commands and menu entries, shown in `?`
 - [ ] Overlays of text and images over menus and video, drawn by Lazyfin:

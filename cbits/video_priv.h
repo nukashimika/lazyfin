@@ -24,6 +24,8 @@ typedef struct lf_picture {
  * for one thread; drawing may run beside it. */
 typedef struct lf_subs lf_subs;
 lf_subs *lf_subs_new(int count);
+/* Make sure there are this many slots. 0: out of memory. */
+int lf_subs_reserve(lf_subs *s, int count);
 void lf_subs_free(lf_subs *s); /* NULL is ok */
 void lf_subs_font(lf_subs *s, const char *name, const uint8_t *data, int size);
 /* An embedded track; ignored unless it is text. */

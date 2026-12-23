@@ -228,9 +228,6 @@ static int quarter_turns(const AVCodecParameters *par) {
   return ((int)lround(-anticlockwise / 90) % 4 + 4) % 4;
 }
 
-/* How many subtitle files can be added to one playback. */
-#define ADDED_SUBTITLES 8
-
 /* With the lock held, once the tracks are there. */
 static void select_subtitle(lf_engine *e, int id) {
   int ids = 0;
@@ -253,7 +250,7 @@ static int is_font(const AVStream *s) {
 
 /* Open the embedded text tracks, their fonts and the external files. */
 static lf_subs *open_subtitles(lf_engine *e, AVFormatContext *fmt, int embedded) {
-  lf_subs *subs = lf_subs_new(embedded + e->external_count + ADDED_SUBTITLES);
+  lf_subs *subs = lf_subs_new(embedded + e->external_count);
   if (!subs || e->audio_only)
     return subs;
   int slot = 0;
@@ -276,8 +273,7 @@ static lf_subs *open_subtitles(lf_engine *e, AVFormatContext *fmt, int embedded)
 /* Publish tracks, chapters and duration. */
 static int describe(lf_engine *e, input *in) {
   AVFormatContext *fmt = in->fmt;
-  lf_track *tracks =
-      calloc(fmt->nb_streams + (size_t)e->external_count + ADDED_SUBTITLES, sizeof *tracks);
+  lf_track *tracks = calloc(fmt->nb_streams + (size_t)e->external_count + 1, sizeof *tracks);
   double *chapters = calloc(fmt->nb_chapters + 1, sizeof *chapters);
   if (!tracks || !chapters) {
     free(tracks);
@@ -991,11 +987,17 @@ int lf_add_subtitle(lf_engine *e, const char *text, size_t size, const char *tit
   int slot = 0;
   for (int i = 0; i < e->track_count; i++)
     slot += e->tracks[i].kind == LF_SUBTITLE;
-  int room = subs && slot < e->embedded_subtitles + e->external_count + ADDED_SUBTITLES;
   unlock(e);
-  if (!room || !lf_subs_load_text(subs, slot, (const uint8_t *)text, size))
+  if (!subs || !lf_subs_reserve(subs, slot + 1) ||
+      !lf_subs_load_text(subs, slot, (const uint8_t *)text, size))
     return 0;
   lock(e);
+  lf_track *grown = realloc(e->tracks, (size_t)(e->track_count + 1) * sizeof *grown);
+  if (!grown) {
+    unlock(e);
+    return 0;
+  }
+  e->tracks = grown;
   lf_track *t = &e->tracks[e->track_count++];
   *t = (lf_track){.id = slot + 1, .kind = LF_SUBTITLE};
   av_strlcpy(t->title, title ? title : "", sizeof t->title);

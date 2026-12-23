@@ -8,6 +8,7 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.Directory
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 import System.IO
@@ -179,3 +180,30 @@ spec = describe "plugins" $ do
       next >>= (`shouldBe` "{\"done\":true}")
       hClose to
       waitForProcess child >>= (`shouldBe` ExitSuccess)
+
+  it "keep their own data from one run to the next" $
+    bracket (mkdtemp "/tmp/lazyfin-data-") removeDirectoryRecursive $ \home -> do
+      old <- lookupEnv "XDG_DATA_HOME"
+      setEnv "XDG_DATA_HOME" home
+      let script =
+            "local s = lazyfin.storage\n\
+            \lazyfin.on('launch', function()\n\
+            \  local n = s.get('runs') or 0\n\
+            \  s.set('runs', n + 1)\n\
+            \  s.set('gone', { 1 }) s.set('gone', nil)\n\
+            \  lazyfin.notify(n .. ' ' .. tostring(s.all().gone))\n\
+            \end)\n"
+          once said = playing [("a.lua", script)] (\_ notices _ -> notices `shouldReturn` said)
+      flip finally (maybe (unsetEnv "XDG_DATA_HOME") (setEnv "XDG_DATA_HOME") old) $ do
+        once "0 nil"
+        once "1 nil"
+
+  it "run timers once or repeatedly until cancelled" $ do
+    let script =
+          "local n, id = 0\n\
+          \lazyfin.after(0.1, function() lazyfin.notify('after') end)\n\
+          \id = lazyfin.every(0.3, function()\n\
+          \  n = n + 1 lazyfin.notify('every ' .. n)\n\
+          \  if n == 2 then lazyfin.cancel(id) lazyfin.after(0.6, function() lazyfin.notify('end ' .. n) end) end\n\
+          \end)\n"
+    playing [("a.lua", script)] (\_ said _ -> replicateM 4 said `shouldReturn` ["after", "every 1", "every 2", "end 2"])

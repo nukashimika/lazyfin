@@ -320,10 +320,13 @@ wrap play h = do
           s <- allocaBytes #{size lf_status} $ \p -> lfGetStatus h p >> peekStatus p
           lost <- readIORef noDevice
           pure s {snapNoDevice = lost},
-        engineTracks = allocaBytes (maxTracks * #{size lf_track}) $ \p -> do
-          n <- lfTracks h p (fromIntegral maxTracks)
-          forM [0 .. min maxTracks (fromIntegral n) - 1] $ \i ->
-            peekTrack (p `plusPtr` (i * #{size lf_track})),
+        engineTracks = do
+          -- Files can be added at any time, so ask how many there are first.
+          room <- fromIntegral <$> lfTracks h nullPtr 0
+          allocaBytes (room * #{size lf_track}) $ \p -> do
+            n <- lfTracks h p (fromIntegral room)
+            forM [0 .. min room (fromIntegral n) - 1] $ \i ->
+              peekTrack (p `plusPtr` (i * #{size lf_track})),
         engineChapters = allocaArray maxChapters $ \p -> do
           n <- lfChapters h p (fromIntegral maxChapters)
           map realToFrac <$> peekArray (max 0 (min maxChapters (fromIntegral n))) p,
@@ -366,7 +369,6 @@ wrap play h = do
         engineClose = modifyMVar_ open (\_ -> pure False) >> lfClose h
       }
   where
-    maxTracks = 64
     maxChapters = 512
 
 -- | The engine's sound, inert once it is closed.

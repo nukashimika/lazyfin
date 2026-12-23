@@ -427,9 +427,9 @@ static void added_subtitle(void) {
       chosen = t[i].id;
   CHECK(chosen == added, "track %d is selected", chosen);
   int more = 0;
-  while (lf_add_subtitle(e, srt, sizeof srt - 1, "More", "") && more < 20)
+  while (more < 100 && lf_add_subtitle(e, srt, sizeof srt - 1, "More", ""))
     more++;
-  CHECK(more == 7, "%d more were taken", more);
+  CHECK(more == 100 && lf_tracks(e, NULL, 0) >= 100, "%d more were taken", more);
   close_quickly(e);
 }
 
