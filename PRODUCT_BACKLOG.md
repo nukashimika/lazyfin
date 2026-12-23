@@ -21,7 +21,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N10 | As a developer, I want the FFmpeg libraries built into the project, so that the engine can be worked on | devops | 3p | Doing | `scripts/ci.sh` builds C with `-Wall -Wextra -Werror` and Haskell with `-Werror`; a missing library fails at configure with its name |
+| N10 | As a developer, I want the FFmpeg libraries built into the project, so that the engine can be worked on | devops | 3p | Done | `scripts/ci.sh` builds C with `-Wall -Wextra -Werror` and Haskell with `-Werror`; a missing library fails at configure with its name. Shown: `ci.sh` passes; a missing library stops dependency resolution naming the pkg-config package |
 | N11 | As a user, I want a local file's picture in the terminal | graphics | 8 | Review | H.264 MKV and MP4 and the demo clips play in Ghostty through the existing Kitty path at source rate (30 fps fixture, at least 25 shown, no blank samples); aspect ratio includes sample aspect and rotation; attached cover art is not treated as video |
 | N12 | As a user, I want playback to start, end and fail cleanly | graphics | 8 | Review | `StartPlayer` contract holds: returns promptly, exactly one `Ended`, last; end of file is `Finished`, quit is `Stopped`, unreadable or corrupt input is `Failed`; quit returns within 2 s even while blocked on input; 100 start/stop cycles leak no memory, threads, descriptors or `/dev/shm` objects |
 | N13 | As a user, I want the picture to follow the window size | graphics | 2 | Review | After resize, frames are rendered at the new size under the current cap; position and pause unchanged; a slow terminal drops frames without slowing playback |
@@ -55,7 +55,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N35 | As a user, I want `--demo` to resume and seek | jellyfin, graphics | 3 | Todo | Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s |
 | N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Done | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, left/right seek and up/down set volume, with the same steps as the terminal video view (keys match the terminal, not mpv's window), `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens. A window under 2 px must not freeze the video (fixed, MSG-0072). Limits: virtual display only; maximize emulated; no ASS/PGS in the window, Wayland, HiDPI or real desktop; tiny-window fix and no-window-without-flag checked by reading, not run |
 | N67 | As a user, I want the partly watched mark to say how far I got | tui | 1p | Done | ◔ ◑ ◕ by thirds; ASCII `~` (b8483ea, qa); font falls back for the glyphs |
-| N68 | As a user, I want one key to switch subtitles on, and another to choose | main | 2p | Doing | `c` on/off (last used, else preferred language, else first), `C` list, chapter list moves to `b`. Written, **not built or tested, uncommitted** |
+| N68 | As a user, I want one key to switch subtitles on, and another to choose | main | 2p | Review | `c` on/off (last used, else preferred language, else first), `C` list, chapter list moves to `b`. 161/0, `ci.sh` 32/32 (9df1933); not seen on screen, no second reviewer |
 
 ## Sprint 4: Jellyfin streaming
 
