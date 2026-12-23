@@ -96,6 +96,7 @@ library
     cbits/audio.c
     cbits/clock.c
     cbits/engine.c
+    cbits/latency.c
     cbits/net.c
     cbits/queue.c
     cbits/subtitle.c
@@ -113,6 +114,7 @@ library
     , libavfilter
     , libavformat
     , libavutil
+    , libpipewire-0.3
     , libswresample
     , libswscale
 

@@ -8,7 +8,7 @@ Needs GHC 9.10, Cabal, mpv built with the `kitty` video output, and Ghostty or k
 
 The native engine (in development, mpv still does playback) also needs, to build, a C compiler, `pkg-config` and the
 development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`),
-`libass` and SDL3 (3.3 or later); on Arch and Artix that is `ffmpeg libass sdl3 pkgconf`. At run time it needs the same
+`libass`, `libpipewire` and SDL3 (3.3 or later); on Arch and Artix that is `ffmpeg libass libpipewire sdl3 pkgconf`. At run time it needs the same
 libraries and a sound system SDL3 can use (PipeWire, PulseAudio or ALSA). Built against FFmpeg 9.1, libass 0.17.5 and SDL 3.4.20;
 older versions are untried. The window and sound use a patched copy of the Haskell `sdl3` binding in
 [vendor/sdl3-hs](vendor/sdl3-hs/PATCHES.md), over the system SDL3. The libraries are linked dynamically; a distributed binary must meet their licences

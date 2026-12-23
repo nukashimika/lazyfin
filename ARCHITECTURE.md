@@ -72,7 +72,7 @@ default device only: choosing a device is not a requirement (stakeholder), and S
 
 **No `libpulse` in the build**: not in `lazyfin.cabal`, the C sources or the harness link lists. SDL3 itself loads
 PipeWire, `libpulse` or ALSA at run time, whichever it uses; that is SDL's dependency, not ours. The one thing SDL3
-cannot replace is the **output latency query** (`pa_stream_get_latency`); see Delay below. Also coarser: speaker
+cannot replace is the **output latency query**, which we put to `libpipewire` ourselves; see Server delay below. Also coarser: speaker
 positions are inferred from the channel count. The test rigs keep `pactl` and FFmpeg's `pulse` input to make and record
 null sinks: test tools, not build dependencies.
 
@@ -99,11 +99,17 @@ runAudio :: AudioOutput -> Double {- delay, s -} -> PcmSource -> IO ()
 - **Volume.** Stream gain `(volume/100)^3`, 0 when muted.
 - **Pause.** Pause or resume the stream's device; the engine already freezes the clock. The stream starts paused.
 - **Seek.** A new serial: clear the stream before putting anything, also when the chunk is empty.
-- **Clock.** `latency = queued seconds + device buffer (sample frames / device rate) + delay`, not below 0. Report
+- **Clock.** `latency = queued seconds + device buffer (sample frames / device rate) + server delay + delay`, not below 0. Report
   `pts = end - latency * speed` with horizon `latency + 0.1`. Report **only when the device has taken data** since the
   last look (queued is less than the previous value plus what was put): queued moves in device periods, and
   re-reporting an unchanged value would hold the clock still.
-- **Delay.** SDL has no latency query, so server and hardware delay (Bluetooth, HDMI) are unknown to us. The user sets
+- **Server delay.** SDL has no latency query, so `cbits/latency.c` asks PipeWire from outside: it finds this
+  process's output stream and adds the driver's delay (the profiler's clock) to the port's downstream `Latency`,
+  the figure `pw_stream_get_time_n` gives the stream's owner. A thread beside each open output asks once a second
+  (every 0.2 s while there is no answer), one connection per question. No answer (PulseAudio, ALSA, no stream) or
+  one outside 0..3 s keeps the last figure, at first 0. A context that is never destroyed keeps PipeWire's modules
+  loaded; without it each question leaked about 4 KB. Measured on a private server with null and filter sinks only.
+- **Delay.** What the server is not told (some Bluetooth and HDMI hardware) stays unknown to us. The user sets
   it: `playAudioDelay` (seconds) on `PlayRequest`, filled from preferences like `playSpeed`; positive delays the
   sound, as in mpv and VLC. `Playback.Native` passes its negation to `runAudio`, whose delay is how much later sound
   arrives than SDL says (the picture waits). UI is `tui`'s. A change applies from the next playback.

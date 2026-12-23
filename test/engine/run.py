@@ -13,7 +13,7 @@ sys.path.insert(0, HERE)
 import server
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
-LIBS = "libass libavcodec libavfilter libavformat libavutil libswresample libswscale".split()
+LIBS = "libass libavcodec libavfilter libavformat libavutil libpipewire-0.3 libswresample libswscale".split()
 CASES = """arguments play play-mp4 play-silent play-short-audio play-late-audio play-hevc10 play-hls
 play-ts-change play-flac play-mp3 truncated missing garbage rate paused aspect cover-art tracks stop wake
 stall cycles concurrent seek estimated-duration subs subs-http bitmap leaks tls audio""".split()

@@ -31,6 +31,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef
 import Data.List (sort)
+import Foreign.C.Types (CDouble (..))
 import GHC.Clock (getMonotonicTime)
 import SDL3
 import System.Timeout (timeout)
@@ -80,6 +81,8 @@ data Device = Device
     sinkFlush :: IO (),
     sinkPause :: Bool -> IO (),
     sinkGain :: Float -> IO (),
+    -- | Seconds the sound server says it adds. NaN: it cannot say.
+    sinkServerDelay :: IO Double,
     -- | Nothing that can be heard is there, though the output may take data.
     sinkMissing :: IO Bool,
     -- | Devices have come or gone since it was opened, and some are there.
@@ -114,6 +117,13 @@ clockReport :: Double {- before -} -> Double {- now -} -> Double {- latency -} -
 clockReport before queued latency pcm
   | pcmPaused pcm || queued >= before = Nothing
   | otherwise = Just (pcmEnd pcm - latency * pcmSpeed pcm, latency + 0.1)
+
+-- | The server's delay to go by: the new answer if it is one and can be true,
+-- else the one before (0 until there is one, which is the estimate without it).
+serverDelay :: Double {- before -} -> Double {- answer -} -> Double
+serverDelay before answer
+  | answer >= 0 && answer <= 3 = answer
+  | otherwise = before
 
 streamGain :: Int -> Bool -> Float
 streamGain volume muted
@@ -209,15 +219,27 @@ runAudioWith open delay source = do
   _ <- forkIOWithUnmask $ \unmask -> try (unmask (session False)) >>= putMVar done
   watch `finally` writeIORef abandoned True
 
+-- | PipeWire's figure for our stream (cbits/latency.c); NaN without one.
+foreign import ccall safe "lf_server_delay" lf_server_delay :: CDouble -> IO CDouble
+
 data End = Over | Failed | Stalled | Moved
 
 -- | 'Over': playback is, or @keep@ said to leave. 'Moved': the devices changed.
 feed :: Device -> Double -> PcmSource -> IORef Bool -> (Bool -> IO ()) -> IO Bool -> IO End
 feed sink delay source proving report keep = do
   start <- getMonotonicTime
-  go (Stream Nothing 0 True Nothing start NotDrained False start)
+  server <- newIORef 0
+  -- A thread of its own: an answer can take a whole graph cycle, longer than
+  -- the queue may wait. Not waited for when killed.
+  let ask = forever $ do
+        answer <- sinkServerDelay sink
+        atomicModifyIORef' server $ \before -> (serverDelay before answer, ())
+        -- Soon again while there is none, as at the start.
+        threadDelay (if isNaN answer then 200000 else 1000000)
+  bracket (forkIO ask) (void . forkIO . killThread) $ \_ ->
+    go server (Stream Nothing 0 True Nothing start NotDrained False start)
   where
-    go st = do
+    go server st = do
       more <- keep
       if not more
         then pure Over
@@ -228,9 +250,9 @@ feed sink delay source proving report keep = do
               let room = max 0 (min chunkFrames (ceiling ((target - queued) * fromIntegral rate)))
               pcmRead source (sinkChannels sink) room >>= \case
                 Nothing -> pure Over
-                Just chunk -> step st queued chunk
+                Just chunk -> step server st queued chunk
 
-    step st queued (pcm, samples) = do
+    step server st queued (pcm, samples) = do
       let fresh = stSerial st /= Just (pcmSerial pcm)
           paused = pcmPaused pcm
           gain = streamGain (pcmVolume pcm) (pcmMuted pcm)
@@ -240,12 +262,13 @@ feed sink delay source proving report keep = do
       ok <- if BS.null samples then pure True else sinkPut sink samples
       after <- sinkQueued sink
       now <- getMonotonicTime
+      extra <- (delay +) <$> readIORef server
       case after of
         Just total | ok -> do
           -- What was there before the put, against what was there last time.
           let before = if fresh then 0 else stQueued st
               seen = if fresh then 0 else queued
-              latency = latencyOf total (sinkBuffer sink) delay
+              latency = latencyOf total (sinkBuffer sink) extra
               taken = seen < before
               waiting = not paused && total > 0 && not taken
           forM_ (clockReport before seen latency pcm) $ \(pts, horizon) ->
@@ -256,7 +279,7 @@ feed sink delay source proving report keep = do
               then (,,now + checkEvery) <$> sinkMissing sink <*> sinkChanged sink
               else pure (stGone st, False, stCheck st)
           report . (gone ||) =<< readIORef proving
-          drain <- draining now total (latencyOf 0 (sinkBuffer sink) delay) pcm (if fresh then NotDrained else stDrain st)
+          drain <- draining now total (latencyOf 0 (sinkBuffer sink) extra) pcm (if fresh then NotDrained else stDrain st)
           let since = if waiting then stSince st else now
           if
             | moved -> pure Moved
@@ -264,7 +287,7 @@ feed sink delay source proving report keep = do
             | otherwise -> do
                 -- Filling up: go round again at once.
                 when (BS.null samples || total >= target) $ threadDelay 10000
-                go (Stream (Just (pcmSerial pcm)) total paused (Just gain) since drain gone check)
+                go server (Stream (Just (pcmSerial pcm)) total paused (Just gain) since drain gone check)
         _ -> pure Failed
 
     -- At the end: flush, let the queue empty, then one latency, then say so.
@@ -322,6 +345,7 @@ withOutput SdlOutput use = withSubSystem SDL_INIT_AUDIO $ do
           sinkFlush = void (sdlFlushAudioStream stream),
           sinkPause = \p -> void ((if p then sdlPauseAudioStreamDevice else sdlResumeAudioStreamDevice) stream),
           sinkGain = void . sdlSetAudioStreamGain stream,
+          sinkServerDelay = (\(CDouble s) -> s) <$> lf_server_delay 0.5,
           sinkMissing = nothingAudible <$> (mapM sdlGetAudioDeviceName =<< sdlGetAudioPlaybackDevices),
           sinkChanged = (\now -> not (null now) && sort now /= opened) <$> sdlGetAudioPlaybackDevices
         }
@@ -348,6 +372,7 @@ nullSink = do
         sinkFlush = pure (),
         sinkPause = \p -> void (settle (\(q, _) -> (q, p))),
         sinkGain = \_ -> pure (),
+        sinkServerDelay = pure (0 / 0),
         sinkMissing = pure False,
         sinkChanged = pure False
       }

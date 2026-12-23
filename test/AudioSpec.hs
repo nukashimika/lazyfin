@@ -180,3 +180,16 @@ spec = describe "Playback.Audio" $ do
     readIORef opened `shouldReturn` 2
     seen <- filter ((/= "heard") . take 5) . reverse <$> readIORef calls
     seen `shouldBe` ["drained"]
+
+  it "adds the delay the sound server reports, and only a plausible one" $ do
+    let horizonOf answer = do
+          horizons <- newIORef []
+          src <- source 48000 =<< newIORef []
+          let listening = src {pcmHeard = \_ _ _ horizon -> modifyIORef' horizons (horizon :)}
+              open :: (Device -> IO a) -> IO a
+              open use = nullSink >>= \sink -> use sink {sinkServerDelay = pure answer}
+          timeout 5000000 (runAudioWith open 0 listening) `shouldReturn` Just ()
+          maximum <$> readIORef horizons
+    horizonOf 0.5 >>= (`shouldSatisfy` (> 0.55))
+    forM_ [0 / 0, -0.5, 60] $ \answer ->
+      horizonOf answer >>= (`shouldSatisfy` (\h -> h > 0 && h < 0.45))
