@@ -15,6 +15,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
+import Data.Foldable (toList)
 import Data.IORef
 import Data.List (isInfixOf, nub)
 import Data.Maybe (fromMaybe, isJust)
@@ -138,6 +139,16 @@ spec = describe "Jellyfin" $ do
     field "AllowVideoStreamCopy" body `shouldBe` Just (Bool False)
     field "MaxStreamingBitrate" body `shouldBe` Just (Number 4000000)
 
+  -- The server burns in or converts whatever is not listed here.
+  it "claims only the subtitles the player draws, so the server handles the rest" $ do
+    let listed = case field "SubtitleProfiles" (deviceProfile Nothing) of
+          Just (Array profiles) -> [(f, m) | p <- toList profiles, Just (String f) <- [field "Format" p], Just (String m) <- [field "Method" p]]
+          _ -> []
+        claimed method = [f | (f, m) <- listed, m == method]
+    claimed "Embed" `shouldMatchList` ["srt", "subrip", "ass", "ssa", "vtt", "mov_text", "pgssub", "pgs", "dvdsub", "vobsub", "dvbsub"]
+    claimed "External" `shouldMatchList` ["srt", "subrip", "ass", "ssa", "vtt"]
+    map snd listed `shouldSatisfy` all (`elem` ["Embed", "External"])
+
   it "parses discovery replies and remote-control messages" $ do
     discoveryReply "{\"Address\":\"http://10.0.0.2:8096\",\"Id\":\"i\",\"Name\":\"Den\",\"EndpointAddress\":null}"
       `shouldBe` Just (FoundServer "Den" "http://10.0.0.2:8096")
@@ -226,6 +237,9 @@ spec = describe "Jellyfin" $ do
     Right (restart, failing) <- preparePlayback reopened episode{itemPosition = 0} defaultOptions
     playStart restart `shouldBe` 0
     failing ReportFailed (status 0 [])
+    -- A channel restarted for another track joins the broadcast again: it has no position to return to.
+    Right (channel, _) <- preparePlayback reopened episode{itemKind = Channel} defaultOptions{optStart = Just 30}
+    playStart channel `shouldBe` 0
 
     capabilities reopened `shouldReturn` Right (Capabilities True True False True "10.11.0")
     setFavorite reopened (ItemId "f") True `shouldReturn` Right ()

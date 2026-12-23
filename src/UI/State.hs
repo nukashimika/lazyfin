@@ -108,6 +108,11 @@ data Playing = Playing
   , pNoAudio :: Bool -- ^ no working audio device
   }
 
+-- | The server's stream, remux included, holds one audio track and only the
+-- subtitles it serves: another choice needs a new stream.
+serverTracks :: Playing -> Bool
+serverTracks = maybe False (/= DirectPlay) . pMethod
+
 data St = St
   { screen :: Screen
   , account :: Maybe Account

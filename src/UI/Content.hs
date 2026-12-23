@@ -238,10 +238,10 @@ control st width emphasis c = rowLine lk width emphasis " " attr (padTo lk 12 na
     lk = look st
     status = playing st >>= pStatus
     tracks kind = [t | Just s <- [status], t <- statusTracks s, trackKind t == kind]
-    transcoding = (playing st >>= pMethod) == Just Transcode
+    restarts = maybe False serverTracks (playing st)
     track kind none = case filter trackSelected (tracks kind) of
       t : _ -> (maybe (trackLabel t) (languageName . Just) (trackLanguage t), False)
-      [] -> (none, null (tracks kind) && not transcoding)
+      [] -> (none, null (tracks kind) && not restarts)
     chapters = maybe [] pChapters (playing st)
     (name, (value, disabled), key) = case c of
       CAudio -> ("Audio", track AudioTrack "Default", "a")

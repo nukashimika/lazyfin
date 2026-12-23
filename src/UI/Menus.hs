@@ -71,12 +71,12 @@ genreMenu env lib = api env (genres (backend env) lib) $ \names -> do
       x : _ -> Just x
       [] -> Nothing
 
--- | A transcode carries one audio stream and burns subtitles in, so switching restarts it.
+-- | On a server stream, switching restarts it ('serverTracks').
 trackMenu :: Env -> TrackKind -> M ()
 trackMenu env kind =
   gets playing >>= \case
     Just p
-      | pMethod p == Just Transcode ->
+      | serverTracks p ->
           api env (details (backend env) (itemId (pItem p))) $ \d -> do
             let opts = pOptions p
                 streams = [s | s <- detailStreams d, streamKind s == kind]
@@ -113,7 +113,7 @@ toggleSubtitles env = do
       let item = itemId (pItem p)
           lastUsed = [n | Just (i, n) <- [lastSubtitle st], i == item]
           remember n = modify $ \s -> s{lastSubtitle = Just (item, n)}
-      if pMethod p == Just Transcode
+      if serverTracks p
         then api env (details (backend env) item) $ \d -> do
           let opts = pOptions p
               set n = restartWith env opts{optSubtitleStream = Just n}

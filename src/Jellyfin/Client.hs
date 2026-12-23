@@ -292,7 +292,11 @@ jellyfinBackend dir = do
               PlayRequest
                 { playUrl = maybe static absolute (planPath p)
                 , playAuthHeader = tokenHeader (sessionToken s)
-                , playStart = fromMaybe (if itemPosition wanted > 0 then itemPosition now else 0) (optStart asked)
+                -- A channel is joined live: seeking it would wait for that much broadcast.
+                , playStart =
+                    if itemKind wanted == Channel
+                      then 0
+                      else fromMaybe (if itemPosition wanted > 0 then itemPosition now else 0) (optStart asked)
                 , playTitle = displayTitle now
                 , playSubtitles = [sub{subtitleUrl = absolute (subtitleUrl sub)} | sub <- planSubtitles p]
                 , playMethod = planMethod p

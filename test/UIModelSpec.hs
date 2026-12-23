@@ -71,6 +71,11 @@ spec = do
       entries allowed `shouldSatisfy` elem (DLibrary (Library (ItemId "tv") "Live TV" LiveTvLibrary))
       entries forbidden `shouldSatisfy` all ((/= "Live TV") . destName)
 
+  describe "track keys" $
+    it "restarts the server's stream, which holds one track of each, remux included" $
+      let by method = serverTracks (Playing 1 (movie "a") Nothing Nothing method [] defaultOptions False)
+       in map by [Just Transcode, Just DirectStream, Just DirectPlay, Nothing] `shouldBe` [True, True, False, False]
+
   describe "details" $ do
     let d = Details [] [Chapter "One" 0] [stream 1 AudioTrack True, stream 2 SubtitleTrack False] [] []
         rows caps = detailRows caps (movie "a"){itemPosition = 60} d
