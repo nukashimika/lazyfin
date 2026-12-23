@@ -71,7 +71,7 @@ interface args = do
         already <- atomicModifyIORef' leaving (True,)
         unless already (throwTo main' (ExitFailure 143))
   forM_ [sigTERM, sigHUP] $ \signal -> installHandler signal (Catch leave) Nothing
-  runUI screen (isJust inside) extended (hookPlayer plugins (if demo && isNothing inside && not window then startMock else player))
+  runUI screen (isJust inside) extended (interfaceHooks plugins) (hookPlayer plugins (if demo && isNothing inside && not window then startMock else player))
     `finally` (closePlugins plugins >> forM_ screen Graphics.release)
   where
     refuse :: StartPlayer
