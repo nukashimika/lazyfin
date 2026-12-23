@@ -13,7 +13,7 @@ import Test.Hspec
 import Core.Types
 import Terminal.Graphics (Rect (..))
 import UI.Keys
-import UI.Layout (videoRect)
+import UI.Layout (posterAhead, posterSlots, videoRect)
 import UI.State
 import UI.Model
 import UI.Play (inTurn, stopAll)
@@ -108,6 +108,19 @@ spec = do
       duration 6240 `shouldBe` "1h 44m"
     it "steps through speeds and stops at the ends" $
       (stepSpeed 1 1, stepSpeed (-1) 0.5, stepSpeed 1 2) `shouldBe` (1.25, 0.5, 2)
+
+  describe "posters" $
+    it "asks for the next ones before they are scrolled to" $ do
+      let names = [T.pack ('m' : show n) | n <- [1 .. 30 :: Int]]
+          view = setRows (map (ItemRow . movie) names) 30 (newView 1 (PList Favorites) "" Nothing)
+          st = initialState{screen = Browse, richColor = True, trueColor = True, termSize = (120, 40), views = [view]}
+          ids slots = [i | (i, _, _) <- slots]
+          listed = st{gridOff = True}
+      ids (posterSlots listed) `shouldBe` [ItemId "m1"]
+      take 8 (ids (posterAhead listed)) `shouldBe` map ItemId (take 8 (drop 1 names))
+      -- As tiles: the screen after this one, none of them on it already.
+      posterSlots st `shouldSatisfy` ((> 1) . length)
+      posterAhead st `shouldSatisfy` any (`notElem` posterSlots st)
 
   describe "video view" $ do
     let tv = RemoteSession "s" "TV" "app" "me" Nothing 0 False True

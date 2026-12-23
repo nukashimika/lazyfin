@@ -222,7 +222,7 @@ searchSoon env = do
     st <- get
     when (searchGen st == n && dest st == DSearch && length (views st) <= 1) (runSearch env)
 
--- | Ask for the posters now on screen, a few at a time.
+-- | Ask for posters a few at a time: those on screen first, then ahead of it.
 wantPosters :: Env -> M ()
 wantPosters env = do
   st <- get
@@ -230,9 +230,14 @@ wantPosters env = do
     Browse -> do
       let slots = posterSlots st
           busy = length [() | Fetching <- Map.elems (posters st)]
-          new = take (6 - busy) (nub [k | k <- slots, Map.notMember k (posters st)])
+          missing ks = nub [k | k <- ks, Map.notMember k (posters st)]
+          ahead = posterAhead st
+          -- Loading ahead leaves room, so what scrolls into view does not queue behind it.
+          new
+            | null (missing slots) = take (3 - busy) (missing ahead)
+            | otherwise = take (6 - busy) (missing slots)
           keep
-            | Map.size (posters st) > 400 = Map.filterWithKey (\k a -> k `elem` slots || fetching a) (posters st)
+            | Map.size (posters st) > 400 = Map.filterWithKey (\k a -> k `elem` slots || k `elem` ahead || fetching a) (posters st)
             | otherwise = posters st
           gone = Map.difference (artIds st) keep
           fetching = \case

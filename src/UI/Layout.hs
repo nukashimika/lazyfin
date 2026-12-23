@@ -1,6 +1,6 @@
 -- | Screen geometry, shared by drawing, scrolling and poster loading so they cannot disagree.
 module UI.Layout
-  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, bannerRows, gridFor, offsetFor, posterSlots, hasArt
+  ( Layout (..), Grid (..), themeIndex, layout, topOf, shownItem, sidebarDests, onPage, videoRect, menuRows, bannerRows, gridFor, offsetFor, posterSlots, posterAhead, hasArt
   ) where
 
 import Data.Maybe (isJust, isNothing)
@@ -170,3 +170,22 @@ posterSlots st
             visible = Seq.take (gCols gr * gRows gr) (Seq.drop from (vRows v))
          in [(itemId i, gArtW gr, gArtH gr * 2) | ItemRow i <- foldr (:) [] visible]
       _ -> []
+
+-- | Posters likely to be shown soon, so scrolling does not find them missing:
+-- the next two screens of tiles and the one before, and the panel's next few.
+posterAhead :: St -> [(ItemId, Int, Int)]
+posterAhead st = case topOf st of
+  Just v | hasArt st -> panel v <> tiles v
+  _ -> []
+  where
+    panel v = case lArt (layout st) of
+      Just (w, h) -> slots w h (span' (vCursor v + 1) 8 v <> span' (vCursor v - 2) 2 v)
+      Nothing -> []
+    tiles v = case gridFor st v of
+      Just gr ->
+        let page = gCols gr * gRows gr
+            from = offsetFor st v * gCols gr
+         in slots (gArtW gr) (gArtH gr) (span' (from + page) (2 * page) v <> span' (from - page) page v)
+      Nothing -> []
+    span' from n v = foldr (:) [] (Seq.take (n + min 0 from) (Seq.drop (max 0 from) (vRows v)))
+    slots w h rows = [(itemId i, w, h * 2) | ItemRow i <- rows]
