@@ -365,6 +365,17 @@ effectiveSubtitle p d opts = case optSubtitleStream opts of
     language = prefSubtitleLanguage p
     subs = [s | s <- detailStreams d, streamKind s == SubtitleTrack]
 
+-- | The subtitle key: off if one shows (Nothing), else the one last turned off,
+-- else the preferred language, else the first.
+subtitlePick :: Maybe Text -> Maybe Int -> [Track] -> Maybe Int
+subtitlePick language lastUsed subs
+  | any trackSelected subs = Nothing
+  | otherwise =
+      listToMaybe $
+        [trackId t | t <- subs, Just (trackId t) == lastUsed]
+          <> [trackId t | t <- subs, isJust language, trackLanguage t == language]
+          <> map trackId subs
+
 -- * Queries
 
 sortName :: SortBy -> Text

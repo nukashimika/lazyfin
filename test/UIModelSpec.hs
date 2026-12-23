@@ -25,6 +25,16 @@ spec = do
   it "offers more room to bring the sound forward than to delay it" $
     (minimum audioDelays, maximum audioDelays) `shouldBe` (-0.5, 0.2)
 
+  describe "subtitle key" $ do
+    let sub n l on = Track n SubtitleTrack l on (Just l)
+        off = [sub 1 "fre" False, sub 2 "eng" False, sub 3 "eng" False]
+    it "turns on the preferred language, else the first" $
+      map (\l -> subtitlePick l Nothing off) [Just "eng", Just "ger", Nothing] `shouldBe` [Just 2, Just 1, Just 1]
+    it "brings back the one last turned off" $
+      subtitlePick (Just "eng") (Just 3) off `shouldBe` Just 3
+    it "turns off whatever is on" $
+      subtitlePick (Just "eng") (Just 3) [sub 1 "fre" True] `shouldBe` Nothing
+
   describe "cursor" $ do
     let view = setRows (homeRows [movie "a"] [] [movie "b"]) 0 (newView 1 PHome "Home" Nothing)
     it "starts on the first selectable row and skips headings" $ do

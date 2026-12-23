@@ -144,6 +144,7 @@ data St = St
   , cinema :: Bool -- ^ the video fills the screen
   , bare :: Bool -- ^ cinema without controls
   , watchable :: Bool -- ^ video plays inside this terminal
+  , lastSubtitle :: Maybe (ItemId, Int) -- ^ what the subtitle key last turned off
   }
 
 -- | Nothing is offered until the server says it is allowed.
@@ -158,7 +159,7 @@ initialState =
     , listener = Nothing, noColor = False, zone = utc, nextId = 0
     , dest = DHome, stash = [], libs = [], focus = FMain, sideAt = 0, cameFrom = DHome
     , searchEd = editorText SearchField (Just 1) "", searchGen = 0, termSize = (80, 24)
-    , richColor = False, trueColor = False, target = Nothing, panelAt = 0, posters = Map.empty, gridOff = False, cellPx = Nothing, artIds = Map.empty, cinema = False, bare = False, watchable = False
+    , richColor = False, trueColor = False, target = Nothing, panelAt = 0, posters = Map.empty, gridOff = False, cellPx = Nothing, artIds = Map.empty, cinema = False, bare = False, watchable = False, lastSubtitle = Nothing
     }
 
 -- | The device the playback keys act on.

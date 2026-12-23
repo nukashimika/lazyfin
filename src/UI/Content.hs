@@ -251,7 +251,7 @@ control st width emphasis c = rowLine lk width emphasis " " attr (padTo lk 12 na
         , case status >>= statusChapter >>= \k -> listToMaybe (drop k chapters) of
             Just x -> (chapterName x, False)
             Nothing -> if null chapters then ("None", True) else (tshow (length chapters), False)
-        , "C"
+        , "b"
         )
     attr = if disabled then rule else mempty
 

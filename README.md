@@ -23,7 +23,7 @@ To keep Cabal's store and index inside the project, export `CABAL_DIR="$PWD/.cab
 `Tab` moves between sidebar, content and detail, `Enter` acts, `Esc` goes back, `?` lists all keys.
 ## Watching
 
-Video plays inside the terminal. `Space` pauses, `←` `→` seek, `↑` `↓` set volume, `a` audio, `c` subtitles,
+Video plays inside the terminal. `Space` pauses, `←` `→` seek, `↑` `↓` set volume, `a` audio, `c` subtitles on/off (`C` to choose),
 `n` `p` next and previous, `f` hides the controls, `Esc` returns to the library while playback continues.
 `v` on Now Playing goes back to the video.
 

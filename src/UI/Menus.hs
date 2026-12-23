@@ -3,9 +3,10 @@ module UI.Menus where
 
 import Brick
 import Brick.Widgets.Edit (editorText)
+import Control.Applicative ((<|>))
 import Control.Monad
 import Data.List (findIndex)
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -95,6 +96,49 @@ trackMenu env kind =
     _ -> info "Nothing is playing"
   where
     title = if kind == AudioTrack then "Audio" else "Subtitles"
+
+-- | Subtitles on or off without a list: for what is playing, else for the next
+-- play from a details page.
+toggleSubtitles :: Env -> M ()
+toggleSubtitles env = do
+  st <- get
+  view <- topView
+  let language = prefSubtitleLanguage (prefs st)
+      best d = effectiveSubtitle (prefs st){prefSubtitles = True} d defaultOptions
+      streams d = [s | s <- detailStreams d, streamKind s == SubtitleTrack]
+      firstChoice d = streamIndex <$> (best d <|> listToMaybe (streams d))
+      none = info "No subtitles"
+  case playing st of
+    Just p -> do
+      let item = itemId (pItem p)
+          lastUsed = [n | Just (i, n) <- [lastSubtitle st], i == item]
+          remember n = modify $ \s -> s{lastSubtitle = Just (item, n)}
+      if pMethod p == Just Transcode
+        then api env (details (backend env) item) $ \d -> do
+          let opts = pOptions p
+              set n = restartWith env opts{optSubtitleStream = Just n}
+          case streamIndex <$> effectiveSubtitle (prefs st) d opts of
+            Just n -> remember n >> set (-1)
+            Nothing -> maybe none set (listToMaybe lastUsed <|> firstChoice d)
+        else forM_ (pStatus p) $ \status -> do
+          let subs = [t | t <- statusTracks status, trackKind t == SubtitleTrack]
+          case subtitlePick language (listToMaybe lastUsed) subs of
+            Just n -> do
+              command (SelectTrack SubtitleTrack (Just n))
+              forM_ [t | t <- subs, trackId t == n] $ \t -> info ("Subtitles: " <> clean (trackName t))
+            Nothing
+              | t : _ <- filter trackSelected subs -> do
+                  remember (trackId t)
+                  command (SelectTrack SubtitleTrack Nothing)
+                  info "Subtitles off"
+              | otherwise -> none
+    Nothing -> case view of
+      Just v@View{vPlace = PDetails _, vDetails = Just d} -> do
+        let set n = updateView (vId v) (\x -> x{vOptions = (vOptions x){optSubtitleStream = Just n}})
+        case effectiveSubtitle (prefs st) d (vOptions v) of
+          Just _ -> set (-1)
+          Nothing -> maybe none set (firstChoice d)
+      _ -> info "Nothing is playing"
 
 speedMenu :: Env -> M ()
 speedMenu env = do

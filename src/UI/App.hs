@@ -339,7 +339,11 @@ act env action = do
     Previous -> transport RemotePrevious (skipBy env (-1))
     Stop -> transport RemoteStop (stopPlayback env)
     AudioMenu -> trackMenu env AudioTrack
-    SubtitleMenu -> trackMenu env SubtitleTrack
+    SubtitleToggle -> toggleSubtitles env
+    -- With nothing playing, a details page chooses for the next play.
+    SubtitleMenu
+      | Nothing <- playing st, Just v@View{vPlace = PDetails _} <- view -> choiceMenu env v CSubtitles
+      | otherwise -> trackMenu env SubtitleTrack
     SpeedMenu -> speedMenu env
     Slower -> speed (-1)
     Faster -> speed 1

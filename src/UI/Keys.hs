@@ -11,7 +11,7 @@ data Action
   | Activate | Open | Back | Leftward | Home | Search | Reload | ShowDetails | SortMenu | FilterMenu | Help
   | PlayResume | PlayStart | Favorite | Watched | Enqueue | PlayNextUp | AddToPlaylist | PlayOn | RecordOrRepeat
   | Pause | SeekBack | SeekForward | SeekBackFar | SeekForwardFar | Next | Previous | Stop
-  | AudioMenu | SubtitleMenu | SpeedMenu | Slower | Faster | ChapterBack | ChapterForward | ChapterMenu
+  | AudioMenu | SubtitleToggle | SubtitleMenu | SpeedMenu | Slower | Faster | ChapterBack | ChapterForward | ChapterMenu
   | VolumeDown | VolumeUp | Mute
   | ShowQueue | Remove | Shuffle
   | Devices | Settings | Theme | SignOut | QuitApp
@@ -93,11 +93,12 @@ groups =
       , pair 'n' 'N' "n N" "next, previous" Next Previous
       , bind [plain 's'] "s" "stop" Stop
       , bind [plain 'a'] "a" "audio track" AudioMenu
-      , bind [plain 'c'] "c" "subtitles" SubtitleMenu
+      , bind [plain 'c'] "c" "subtitles on/off" SubtitleToggle
+      , bind [plain 'C'] "C" "subtitle track" SubtitleMenu
       , pair '<' '>' "< >" "slower, faster" Slower Faster
       , bind [plain 'z'] "z" "speed" SpeedMenu
       , pair ',' '.' ", ." "chapter" ChapterBack ChapterForward
-      , bind [plain 'C'] "C" "chapters" ChapterMenu
+      , bind [plain 'b'] "b" "chapters" ChapterMenu
       , Binding [plain '-', plain '+', plain '='] "- +" "volume" [VolumeDown, VolumeUp, VolumeUp]
       , bind [plain 'm'] "m" "mute, message" Mute
       ]
@@ -165,5 +166,5 @@ cinemaAction k mods = case k of
     _ -> Nothing
   where
     allowed =
-      [ Pause, SeekBack, SeekForward, SeekBackFar, SeekForwardFar, Next, Previous, Stop, AudioMenu, SubtitleMenu
+      [ Pause, SeekBack, SeekForward, SeekBackFar, SeekForwardFar, Next, Previous, Stop, AudioMenu, SubtitleToggle, SubtitleMenu
       , SpeedMenu, Slower, Faster, ChapterBack, ChapterForward, ChapterMenu, VolumeDown, VolumeUp, Mute, Help, ShowQueue ]

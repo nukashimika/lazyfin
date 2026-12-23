@@ -49,7 +49,8 @@ One table (`UI.Keys`) drives dispatch, key bar and help.
 | `/` `H` `Q` `D` `S` | Search, Home, Now playing, Devices, Settings |
 | `space` `[` `]` `{` `}` | pause, seek -10 s, +30 s, -1 min, +1 min |
 | `n` `N` `s` | next, previous, stop |
-| `a` `c` `C` `z` | audio, subtitles, chapters, speed popups |
+| `c` | subtitles on/off |
+| `a` `C` `b` `z` | audio, subtitle, chapter, speed popups |
 | `<` `>` `,` `.` | slower, faster, previous chapter, next chapter |
 | `-` `+` `m` | volume down, up, mute (on a device row `m` sends a message) |
 | `d` `x` | remove from queue, shuffle |
