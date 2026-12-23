@@ -270,6 +270,19 @@ int lf_subs_feed(lf_subs *s, int i, const AVPacket *pkt, double showing) {
 
 /* ponytail: read whole, before playback starts; a slow server delays the first
  * picture. Move to a thread of its own if that is ever felt. */
+/* Every line of the file's one subtitle stream. */
+static void load_lines(lf_subs *s, int i, AVFormatContext *fmt, AVPacket *pkt) {
+  if (fmt->nb_streams && fmt->streams[0]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
+    lf_subs_open(s, i, fmt->streams[0]->codecpar, fmt->streams[0]->time_base);
+    s->slots[i].whole = 1;
+    while (av_read_frame(fmt, pkt) >= 0) {
+      if (pkt->stream_index == 0)
+        lf_subs_feed(s, i, pkt, 0);
+      av_packet_unref(pkt);
+    }
+  }
+}
+
 void lf_subs_load(lf_subs *s, int i, struct lf_net *net, const char *url, AVIOInterruptCB interrupt) {
   AVFormatContext *fmt = avformat_alloc_context();
   AVDictionary *options = NULL;
@@ -281,19 +294,52 @@ void lf_subs_load(lf_subs *s, int i, struct lf_net *net, const char *url, AVIOIn
     goto done;
   if (avformat_open_input(&fmt, url, NULL, &options) < 0) /* frees fmt on failure */
     goto done;
-  if (fmt->nb_streams && fmt->streams[0]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
-    lf_subs_open(s, i, fmt->streams[0]->codecpar, fmt->streams[0]->time_base);
-    s->slots[i].whole = 1;
-    while (av_read_frame(fmt, pkt) >= 0) {
-      if (pkt->stream_index == 0)
-        lf_subs_feed(s, i, pkt, 0);
-      av_packet_unref(pkt);
-    }
-  }
+  load_lines(s, i, fmt, pkt);
 done:
   av_dict_free(&options);
   av_packet_free(&pkt);
   avformat_close_input(&fmt);
+}
+
+typedef struct {
+  const uint8_t *data;
+  size_t left;
+} memory;
+
+static int read_memory(void *opaque, uint8_t *to, int size) {
+  memory *from = opaque;
+  size_t n = from->left < (size_t)size ? from->left : (size_t)size;
+  if (!n)
+    return AVERROR_EOF;
+  memcpy(to, from->data, n);
+  from->data += n;
+  from->left -= n;
+  return (int)n;
+}
+
+int lf_subs_load_text(lf_subs *s, int i, const uint8_t *data, size_t size) {
+  memory from = {data, size};
+  AVFormatContext *fmt = avformat_alloc_context();
+  AVPacket *pkt = av_packet_alloc();
+  uint8_t *buffer = av_malloc(4096);
+  AVIOContext *io = buffer ? avio_alloc_context(buffer, 4096, 0, &from, read_memory, NULL, NULL) : NULL;
+  AVDictionary *options = NULL;
+  /* The text comes from outside: no format that could name other files. */
+  av_dict_set(&options, "format_whitelist", "srt,ass,webvtt", 0);
+  if (fmt && pkt && io) {
+    fmt->pb = io;
+    if (avformat_open_input(&fmt, NULL, NULL, &options) >= 0) /* frees fmt on failure */
+      load_lines(s, i, fmt, pkt);
+  }
+  av_dict_free(&options);
+  av_packet_free(&pkt);
+  avformat_close_input(&fmt);
+  if (io)
+    av_freep(&io->buffer);
+  else
+    av_free(buffer);
+  avio_context_free(&io);
+  return s->slots[i].codec != NULL;
 }
 
 /* libass gives coverage maps in one colour each, inside the frame. */

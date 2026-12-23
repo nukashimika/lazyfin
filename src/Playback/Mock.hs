@@ -48,6 +48,7 @@ startMock req emit = do
         SetVolume v -> let v' = min 100 (max 0 v) in (v', s {statusVolume = v'})
         ToggleMute -> (volume, s {statusVolume = if statusVolume s == 0 then volume else 0})
         ChapterStep n -> (volume, maybe s (`seek` s) (chapterTarget chapters (statusPosition s) n))
+        AddSubtitle{} -> (volume, s) -- there is no picture to show it on
         Quit -> (volume, s)
       loop volume s0
         | statusPosition s >= total = emit (Ended Finished)

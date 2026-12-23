@@ -38,6 +38,7 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.player.speed(x)`, `volume(percent)`, `toggle_mute()` | Sets speed or volume; mutes or unmutes |
 | `lazyfin.player.audio(id)`, `subtitle(id)` | Selects a track by its `id` in `state().tracks`; `nil` turns it off |
 | `lazyfin.player.chapter_by(n)` | Steps `n` chapters, back if negative |
+| `lazyfin.player.add_subtitle(text, title, language)` | Shows the contents of an SRT, ASS or WebVTT file over what is playing; at most 8 per playback; not with mpv |
 | `lazyfin.json.encode(value)`, `decode(text)` | To and from JSON; `nil` and a message on failure. A table counting from 1 is an array, any other (an empty one too) an object; JSON `null` decodes to `nil` |
 | `lazyfin.player.state()` | What is playing now: the above with `position`, `duration`, `paused`, `speed`, `volume`, `tracks`; `nil` if nothing |
 | `lazyfin.now()` | Seconds since 1970 |
@@ -109,7 +110,7 @@ JSON over the process's input and output.
 - [ ] REST helper on top of web requests (`lazyfin.rest`): base address and headers set once, query and JSON
       encoding, failures as `nil` and a message, retry of reads when the server says to wait
 - [ ] Themes: a plugin can supply colours and symbols
-- [ ] Add a subtitle file to what is playing (needs engine work)
+- [x] Add a subtitle file to what is playing
 - [ ] The Jellyfin token and password are never handed to a plugin, including through URLs
 
 **Later, not planned soon**

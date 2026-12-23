@@ -39,6 +39,7 @@ fake state calls =
       engineSpeed = \x -> note ("speed " <> show x),
       engineVolume = \v -> note ("volume " <> show v),
       engineMute = \b -> note ("mute " <> show b),
+      engineAddSubtitle = \_ title _ -> note ("add " <> show title),
       engineSelect = \_ i -> note ("select " <> show i),
       engineResize = \w h -> note ("resize " <> show (w, h)),
       engineNext = do

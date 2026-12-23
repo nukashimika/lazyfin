@@ -142,6 +142,8 @@ serve host name program args queue =
             Just "chapter_by" -> ChapterStep <$> field said "value"
             Just "audio" -> SelectTrack AudioTrack <$> field said "value"
             Just "subtitle" -> SelectTrack SubtitleTrack <$> field said "value"
+            Just "add_subtitle" ->
+              AddSubtitle <$> field said "value" <*> field said "title" <*> field said "language"
             _ -> Nothing
       for_ command $ \c -> readIORef (current host) >>= mapM_ (\p -> playerCommand p c)
 
@@ -430,6 +432,14 @@ setUp ask = do
   register "__chapter_by" $ Lua.tointeger 1 >>= mapM_ (\n -> command "chapter_by" ["value" .= (fromIntegral n :: Int)])
   register "__audio" $ track "audio"
   register "__subtitle" $ track "subtitle"
+  register "__add_subtitle" $ do
+    given <- mapM Lua.tostring [1, 2, 3]
+    case map (fmap decodeUtf8Lenient) given of
+      [Just text, title, language] ->
+        command
+          "add_subtitle"
+          ["value" .= text, "title" .= fromMaybe "" title, "language" .= fromMaybe "" language]
+      _ -> pure ()
   -- A value, or nil and why not.
   function "__decode" $
     Lua.tostring 1 >>= \case
@@ -472,7 +482,7 @@ prelude =
   \  now = __now,\n\
   \  player = { pause = __pause, seek = __seek, seek_by = __seek_by, stop = __stop, speed = __speed,\n\
   \    volume = __volume, toggle_mute = __toggle_mute, chapter_by = __chapter_by, audio = __audio,\n\
-  \    subtitle = __subtitle },\n\
+  \    subtitle = __subtitle, add_subtitle = __add_subtitle },\n\
   \  json = { encode = __encode, decode = __decode },\n\
   \  on = function(event, fn)\n\
   \    local list = handlers[event]\n\
@@ -486,4 +496,4 @@ prelude =
   \  for _, fn in ipairs(handlers[event] or {}) do fn(data) end\n\
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
-  \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __encode, __decode = nil\n"
+  \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n"

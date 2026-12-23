@@ -187,6 +187,7 @@ encodeCommand s = \case
         (\t -> cmd [str "seek", toJSON t, str "absolute+exact"])
           <$> chapterTarget (chapters s) (statusPosition (status s)) n
   SelectTrack k i -> Just (select k i)
+  AddSubtitle{} -> Nothing -- only the built-in player can
   Quit -> just [str "quit"]
   where
     just = Just . cmd

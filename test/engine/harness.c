@@ -399,6 +399,40 @@ static void hdr(void) {
   close_quickly(e);
 }
 
+static int text_tracks(lf_engine *e) {
+  lf_track t[32];
+  int n = lf_tracks(e, t, 32), count = 0;
+  for (int i = 0; i < n && i < 32; i++)
+    count += t[i].kind == LF_SUBTITLE;
+  return count;
+}
+
+static void added_subtitle(void) {
+  lf_engine *e = open_file("silent.mkv");
+  static const char srt[] = "1\n00:00:00,000 --> 00:10:00,000\nADDED LINE\n";
+  static const char list[] = "ffconcat version 1.0\nfile /etc/hostname\n";
+  for (int i = 0; i < 100 && !lf_add_subtitle(e, list, sizeof list - 1, "x", "") && text_tracks(e) == 0; i++)
+    usleep(20000);
+  int before = text_tracks(e);
+  CHECK(!lf_add_subtitle(e, list, sizeof list - 1, "x", ""), "a list of files was taken as a subtitle");
+  CHECK(!lf_add_subtitle(e, "nonsense", 8, "x", ""), "nonsense was taken as a subtitle");
+  int added = 0;
+  for (int i = 0; i < 100 && !(added = lf_add_subtitle(e, srt, sizeof srt - 1, "Added", "eng")); i++)
+    usleep(20000);
+  CHECK(added == before + 1, "track id %d after %d subtitle tracks", added, before);
+  lf_track t[32];
+  int n = lf_tracks(e, t, 32), chosen = 0;
+  for (int i = 0; i < n && i < 32; i++)
+    if (t[i].kind == LF_SUBTITLE && t[i].selected)
+      chosen = t[i].id;
+  CHECK(chosen == added, "track %d is selected", chosen);
+  int more = 0;
+  while (lf_add_subtitle(e, srt, sizeof srt - 1, "More", "") && more < 20)
+    more++;
+  CHECK(more == 7, "%d more were taken", more);
+  close_quickly(e);
+}
+
 static void cover(void) {
   lf_engine *e = open_file("cover.mp3");
   pulled p = pull(e, 1.5);
@@ -613,6 +647,7 @@ static void run(const char *name) {
   else if (IS("aspect")) aspect();
   else if (IS("hdr")) hdr();
   else if (IS("cover-art")) cover();
+  else if (IS("added-subtitle")) added_subtitle();
   else if (IS("tracks")) tracks();
   else if (IS("seek")) seek();
   else if (IS("estimated-duration")) finish("estimated.mp3", 0, 0);

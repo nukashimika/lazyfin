@@ -32,6 +32,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8Lenient, encodeUtf8)
 import Foreign hiding (void)
+import Foreign.C.String (CString)
 import Foreign.C.Types
 import Jellyfin.Http (stripApiKey)
 import Playback.Audio
@@ -88,6 +89,7 @@ data Engine = Engine
     engineVolume :: Int -> IO (),
     engineMute :: Bool -> IO (),
     engineSelect :: TrackKind -> Int -> IO (), -- ^ 0: none
+    engineAddSubtitle :: Text -> Text -> Text -> IO (), -- ^ file contents, title, language
     engineResize :: Int -> Int -> IO (),
     engineNext :: IO Picture, -- ^ waits briefly
     engineSound :: IO (), -- ^ plays the sound; returns when playback is over
@@ -211,6 +213,7 @@ control engine req emit queue = loop False Nothing (Nothing, [])
       CycleAudio -> cycleKind AudioTrack ts
       CycleSubtitle -> cycleKind SubtitleTrack ts
       SelectTrack k i -> engineSelect engine k (fromMaybe 0 i)
+      AddSubtitle text title language -> engineAddSubtitle engine text title language
       SetSpeed x -> engineSpeed engine (min 4 (max 0.25 x))
       -- A new volume would stay inaudible while muted.
       SetVolume v -> engineVolume engine (min 100 (max 0 v)) >> engineMute engine False
@@ -249,6 +252,9 @@ foreign import ccall safe "lf_set_paused" lfSetPaused :: Ptr Handle -> CInt -> I
 foreign import ccall safe "lf_set_speed" lfSetSpeed :: Ptr Handle -> CDouble -> IO ()
 foreign import ccall safe "lf_set_volume" lfSetVolume :: Ptr Handle -> CInt -> IO ()
 foreign import ccall safe "lf_set_muted" lfSetMuted :: Ptr Handle -> CInt -> IO ()
+foreign import ccall safe "lf_add_subtitle"
+  lfAddSubtitle :: Ptr Handle -> CString -> CSize -> CString -> CString -> IO CInt
+
 foreign import ccall safe "lf_select_track" lfSelectTrack :: Ptr Handle -> CInt -> CInt -> IO ()
 foreign import ccall safe "lf_set_video_size" lfSetVideoSize :: Ptr Handle -> CInt -> CInt -> IO ()
 foreign import ccall safe "lf_pcm_read"
@@ -326,6 +332,11 @@ wrap play h = do
         engineSpeed = lfSetSpeed h . realToFrac,
         engineVolume = lfSetVolume h . fromIntegral,
         engineMute = lfSetMuted h . fromIntegral . fromEnum,
+        engineAddSubtitle = \text title language ->
+          BS.useAsCStringLen (encodeUtf8 text) $ \(bytes, size) ->
+            BS.useAsCString (encodeUtf8 title) $ \t ->
+              BS.useAsCString (encodeUtf8 language) $ \l ->
+                void (lfAddSubtitle h bytes (fromIntegral size) t l),
         engineSelect = \kind i ->
           lfSelectTrack h (if kind == AudioTrack then #{const LF_AUDIO} else #{const LF_SUBTITLE}) (fromIntegral i),
         engineResize = \boxW boxH -> do

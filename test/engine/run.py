@@ -15,7 +15,7 @@ import server
 ROOT = os.path.dirname(os.path.dirname(HERE))
 LIBS = "libass libavcodec libavfilter libavformat libavutil libpipewire-0.3 libswresample libswscale".split()
 CASES = """arguments play play-mp4 play-silent play-short-audio play-late-audio play-hevc10 play-hls
-play-ts-change play-flac play-mp3 truncated missing garbage rate paused aspect hdr cover-art tracks stop wake
+play-ts-change play-flac play-mp3 truncated missing garbage rate paused aspect hdr cover-art added-subtitle tracks stop wake
 stall cycles concurrent hls-vod hls-live hls-gap hls-first hls-back hls-gone hls-cut drop slow hung hls-hang hls-hang-quit gpu-quiet seek estimated-duration subs subs-http bitmap leaks tls audio""".split()
 
 

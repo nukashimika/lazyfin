@@ -66,11 +66,11 @@ spec = describe "plugins" $ do
     let script =
           "lazyfin.on('start', function()\n\
           \  local p = lazyfin.player\n\
-          \  p.speed(1.5) p.volume(30) p.toggle_mute() p.audio(2) p.audio('x') p.subtitle(nil) p.chapter_by(-1)\n\
+          \  p.speed(1.5) p.volume(30) p.toggle_mute() p.audio(2) p.audio('x') p.subtitle(nil) p.chapter_by(-1) p.add_subtitle() p.add_subtitle('text', 'Mine', 'eng')\n\
           \end)\n"
-    playing [("a.lua", script)] (\_ _ told -> replicateM 6 told)
+    playing [("a.lua", script)] (\_ _ told -> replicateM 7 told)
       `shouldReturn` [ SetSpeed 1.5, SetVolume 30, ToggleMute, SelectTrack AudioTrack (Just 2)
-                     , SelectTrack SubtitleTrack Nothing, ChapterStep (-1)
+                     , SelectTrack SubtitleTrack Nothing, ChapterStep (-1), AddSubtitle "text" "Mine" "eng"
                      ]
 
   it "are told when the track, speed, volume or chapter changes" $ do

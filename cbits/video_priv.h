@@ -32,6 +32,8 @@ void lf_subs_open(lf_subs *s, int slot, const AVCodecParameters *par, AVRational
 int lf_subs_feed(lf_subs *s, int slot, const AVPacket *pkt, double showing);
 /* An external file, read whole. On failure the slot stays empty. */
 void lf_subs_load(lf_subs *s, int slot, struct lf_net *net, const char *url, AVIOInterruptCB interrupt);
+/* The same from memory, SRT, ASS or WebVTT only. 1 if the slot was filled. */
+int lf_subs_load_text(lf_subs *s, int slot, const uint8_t *data, size_t size);
 void lf_subs_draw(lf_subs *s, int slot, double seconds, uint8_t *rgb, int width, int height);
 
 struct lf_engine {

@@ -303,6 +303,7 @@ data PlayerCommand
   | ToggleMute
   | ChapterStep Int
   | SelectTrack TrackKind (Maybe Int)
+  | AddSubtitle Text Text Text -- ^ a subtitle file's contents, title, language
   | Quit
   deriving stock (Eq, Show)
 
