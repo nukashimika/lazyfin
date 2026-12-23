@@ -63,6 +63,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - Cause shown by measurement; native and mpv median offsets on the same rig and run agree within 20 ms, or the difference is explained and recorded; N21 limits still met. Re-measure first: N66 changed what the native clock counts
   - 2026-12-23: the device buffer was counted on top of the server's delay; fixed. Before / after at start: 4096 frames -188 / -12 ms, 1024 frames -72 / -49 ms; mpv -1 ms. Loaded machine (5-17)
   - Left: 1024 frames is still ~45 ms from mpv, and 1.5x is over the 80 ms limit (-107 ms); measure on a quiet machine
+  - 2026-12-23: stakeholder cannot tell at normal speed; still to be fixed for accuracy
 - [x] **N29** Defect (N27): as a user who replugs my sound device quickly, I want the picture to keep moving · audio · 3 pts, proposed
   - qa, MSG-0092: sink removed and re-added 0.3 s later leaves no output stream; the banner clears, picture and position freeze about 5.7 s until the 5 s stall detection reopens (6 of 6; 3 of 6 with a 3 s gap; recovers each time). Cause per `audio` (MSG-0097): SDL 3.4.20 on PipeWire; fixed, `qa` passed. Done when replug at 0.3 s and 3 s gaps never freezes the picture for more than 1 s, on private null sinks. Limits: native engine only; private null sinks, no real hardware, plain PulseAudio or ALSA; about 0.2 s of sound lost per hotplug
 - [x] **N66** As a user whose sound arrives late, I want the player to allow for it by itself · audio · 5 pts, proposed
