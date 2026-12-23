@@ -17,6 +17,7 @@ module Playback.Audio
     -- * Pure decisions
     clampChannels,
     latencyOf,
+    uncounted,
     clockReport,
     streamGain,
     hung,
@@ -109,6 +110,14 @@ clampChannels n
 -- | Seconds from handing over a sample to hearing it.
 latencyOf :: Double {- queued -} -> Double {- device buffer -} -> Double {- delay -} -> Double
 latencyOf queued buffer delay = max 0 (queued + buffer + delay)
+
+-- | The device buffer still to count: none once the server has said how late the
+-- sound is, since its figure covers it (counted twice, the picture ran late by
+-- more the larger the buffer).
+uncounted :: Double {- the server's delay, 0: none -} -> Double {- device buffer -} -> Double
+uncounted server buffer
+  | server > 0 = 0
+  | otherwise = buffer
 
 -- | Position and horizon to report, if the device has taken data since the
 -- queue was last seen holding @before@ seconds. An unchanged reading repeated
@@ -262,13 +271,14 @@ feed sink delay source proving report keep = do
       ok <- if BS.null samples then pure True else sinkPut sink samples
       after <- sinkQueued sink
       now <- getMonotonicTime
-      extra <- (delay +) <$> readIORef server
+      answered <- readIORef server
+      let extra = delay + answered
       case after of
         Just total | ok -> do
           -- What was there before the put, against what was there last time.
           let before = if fresh then 0 else stQueued st
               seen = if fresh then 0 else queued
-              latency = latencyOf total (sinkBuffer sink) extra
+              latency = latencyOf total (uncounted answered (sinkBuffer sink)) extra
               taken = seen < before
               waiting = not paused && total > 0 && not taken
           forM_ (clockReport before seen latency pcm) $ \(pts, horizon) ->

@@ -45,6 +45,8 @@ spec = describe "Playback.Audio" $ do
   it "adds queue, buffer and delay, never below zero" $ do
     latencyOf 0.2 0.02 0.1 `shouldBe` (0.2 + 0.02 + 0.1)
     latencyOf 0.1 0 (-0.5) `shouldBe` 0
+    -- The server's figure covers the device buffer.
+    (uncounted 0 0.02, uncounted 0.05 0.02) `shouldBe` (0.02, 0)
 
   it "reports only what the device has moved on, and not while paused" $ do
     clockReport 0.2 0.18 0.2 pcm `shouldBe` Just (10 - 0.2 * 1.5, 0.2 + 0.1)
