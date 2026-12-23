@@ -112,7 +112,7 @@ spec = do
     render (100, 20) st{playing = Just playing'} `shouldContain` "1:30 / 10:00"
     let now = showing (nowRows True [partial] 0)
         screen' = render (120, 35) now{dest = DNow, playing = Just playing', views = [v{vPlace = PQueue} | v <- views now]}
-    mapM_ (screen' `shouldContain`) ["Paused", "Transcoding", "1.5×", "Muted", "Audio", "Subtitles"]
+    mapM_ (screen' `shouldContain`) ["Paused", "1.5×", "Muted", "Audio", "Subtitles"]
 
   it "names states plainly" $ do
     render (80, 20) (showing []) `shouldContain` "No favorites yet"

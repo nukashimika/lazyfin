@@ -90,7 +90,6 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 - Never run against a real Jellyfin server. See [the feature matrix](docs/FEATURES.md).
 - Trailers are local files only; YouTube trailers are not supported.
 - Search results, playlists and Live TV lists cannot be sorted or filtered.
-- "Direct stream" is inferred from the server's transcode reasons.
 - While transcoding, changing audio or subtitles restarts playback at the same position.
 - A subtitle file that fails to load shifts the numbering of the later ones.
 - Video was verified in Ghostty 1.4 only, on a virtual X display with software rendering. Not yet tried

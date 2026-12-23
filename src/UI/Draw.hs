@@ -125,10 +125,7 @@ nowBar st p = Widget Greedy Fixed $ do
     Nothing -> withAttr dim (txt (fit lk w (tidy lk ("Starting " <> name))))
     Just s ->
       let time = clock (statusPosition s) <> maybe "" ((" / " <>) . clock) (statusDuration s)
-          extra =
-            T.concat $
-              ["  " <> speedText (statusSpeed s) | statusSpeed s /= 1]
-                <> ["  Transcoding" | pMethod p == Just Transcode]
+          extra = T.concat ["  " <> speedText (statusSpeed s) | statusSpeed s /= 1]
           barWidth = if w >= 70 then min 36 (w `div` 4) else 0
           ratio = case statusDuration s of
             Just d | d > 0 -> statusPosition s / d

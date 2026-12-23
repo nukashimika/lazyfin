@@ -537,7 +537,6 @@ playLines st width p =
     state =
       vBox . map (withAttr dim . txt . fit lk width . tidy lk) . flow . catMaybes $
         [ Just (if paused then gPaused (g lk) <> " Paused" else gPlaying (g lk) <> " Playing")
-        , capitalise . methodName <$> pMethod p
         , times . statusSpeed <$> mfilter ((/= 1) . statusSpeed) status
         , (\s -> if statusVolume s == 0 then "Muted" else "Volume " <> tshow (statusVolume s) <> "%") <$> mfilter ((/= 100) . statusVolume) status
         ]
@@ -547,5 +546,4 @@ playLines st width p =
         add ls part = case reverse ls of
           lst : before | textWidth lst + textWidth part + 3 <= width -> reverse before <> [lst <> "   " <> part]
           _ -> ls <> [part]
-    capitalise t = T.toUpper (T.take 1 t) <> T.drop 1 t
     times x = let t = T.dropEnd 1 (speedText x) in (if T.any (== '.') t then t else t <> ".0") <> gTimes (g lk)

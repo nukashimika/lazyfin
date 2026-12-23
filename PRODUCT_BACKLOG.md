@@ -104,7 +104,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
   - Static stream plays over HTTP and HTTPS with the `Authorization` header; resume and seek use range requests; no token in URL, argv, logs or errors (`api_key` stripped)
   - 2026-12-23: stakeholder played *The Room* from their server and it resumes. Left: seek, HTTPS and the token check against a real server
 - [ ] **N42** As a user, I want direct stream and transcoding · **Todo** · jellyfin · 5 pts
-  - HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; method shown; changing audio or subtitle restarts at the same position
+  - HLS `ts` transcode and remux play, resume and seek; live HLS plays and follows the playlist; the play method is not shown (stakeholder, 2026-12-23); changing audio or subtitle restarts at the same position
   - **Takes time**: the engine already plays HLS test streams; needs resume, seek, live and track restarts checked
 - [ ] **N43** As a user, I want the server told what this player can really do · **Review** · jellyfin · 3 pts
   - `DeviceProfile` matches the linked build and current abilities (see audit); fixtures show transcode requested for what is not supported; nothing advertised that fails to play or render

@@ -506,12 +506,6 @@ bitrates = Nothing : map (Just . (* 1000000)) [120, 40, 20, 8, 4, 2]
 bitrateName :: Maybe Int -> Text
 bitrateName = maybe "No limit" (\b -> tshow (b `div` 1000000) <> " Mbps")
 
-methodName :: PlayMethod -> Text
-methodName = \case
-  DirectPlay -> "direct play"
-  DirectStream -> "direct stream"
-  Transcode -> "transcoding"
-
 -- | 3000 as 3,000.
 count :: Int -> Text
 count = T.reverse . T.intercalate "," . T.chunksOf 3 . T.reverse . tshow

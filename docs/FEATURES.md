@@ -9,7 +9,7 @@ Status: todo / doing / mock-tested / server-tested. A row is mock-tested only wh
 | 3 | Movies, collections, trailers, extras | box sets browsable; trailers and extras playable | mock-tested | mock-tested | mock-tested |
 | 4 | Seasons, episodes, next up | next episode follows automatically when enabled | mock-tested | — | mock-tested |
 | 5 | Music: artists, albums, songs, playlists, queue | queue view, next/previous, repeat, shuffle, add to playlist; audio has no video window | mock-tested | mock-tested | mock-tested |
-| 6 | Direct Play, Direct Stream, transcoding | chosen from server PlaybackInfo and our device profile; bitrate cap; method visible | mock-tested | mock-tested | mock-tested |
+| 6 | Direct Play, Direct Stream, transcoding | chosen from server PlaybackInfo and our device profile; bitrate cap; method not shown | mock-tested | mock-tested | mock-tested |
 | 7 | Seek, resume, chapters, speed | keys for each | — | mock-tested | mock-tested |
 | 8 | Audio track selection, language preference | picker; preference applied on start; reported to server | mock-tested | mock-tested | mock-tested |
 | 9 | Subtitles internal and external | picker incl. off; preference applied | mock-tested | mock-tested | mock-tested |
