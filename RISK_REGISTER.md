@@ -17,4 +17,4 @@
 | R13 | N21 FAIL: with a real sound server, native playback runs at about 0.6x after a pause, until a seek (`qa`, `test/engine/device.py`); mpv is unaffected | certain / high | blocks native as default | audio | closed: fixed (MSG-0056); rate after pause rechecked on SDL3 (`device.py` 12/12) |
 | R14 | Engine case `bitmap` failed once ("PGS never appeared while playing"), not reproduced in 50 runs; cause unknown | unknown / low | watch in `ci.sh` | qa | open |
 | R15 | One `cabal test` run had 1 failure; test name lost with the log, passed in later runs; cause unknown | unknown / unknown | keep `ci.sh` logs until read | audio | open |
-| R16 | Audio/picture offset on SDL3 passes narrowly and varies with load (one fail at -88 ms, one pass; mpv also fails on this rig) | medium / medium | repeat on a quiet machine; check the pass rule; stakeholder checks by ear | audio | open |
+| R16 | Audio/picture offset on SDL3 passes narrowly and varies with load (quiet repeat passed (load 1.8); native reads a steady ~40 ms earlier than mpv, cause unproven) | medium / medium | repeat on a quiet machine; check the pass rule; stakeholder checks by ear | audio | open |
