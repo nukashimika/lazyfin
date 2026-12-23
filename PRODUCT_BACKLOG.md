@@ -15,7 +15,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 |---|---|---|---|---|---|
 | N00 | Backlog and integration audit | owner | 2p | Review | Every charter "must not regress" item maps to a story; mpv-specific code listed with `file:line` |
 | N01 | Engine architecture | architect | 3 | Done | `ARCHITECTURE.md` fixes the player boundary, threads, ownership of every FFmpeg object, shutdown order and libraries linked |
-| N02 | Audio and clock design | audio | 2 | Doing | Output library, master clock, behaviour with no audio stream and with a stalled device are written down |
+| N02 | Audio and clock design | audio | 2 | Review | Output library, master clock, behaviour with no audio stream and with a stalled device are written down |
 
 ## Sprint 1: local video
 
@@ -31,16 +31,17 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 
 | Id | Story | Owner | Pts | Status | Acceptance criteria |
 |---|---|---|---|---|---|
-| N20 | As a user, I want to hear the file | audio | 5 | Doing | AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); output goes to the system default device only (stakeholder decision; choosing a device is not required) |
+| N20 | As a user, I want to hear the file | audio | 5 | Doing | AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, MP3, Opus and Vorbis fixtures (those the CLI can generate) are audible on a capture sink; a sink with fewer speakers gets a downmix (N24); output goes to the system default device only (stakeholder decision; choosing a device is not required). Left: fixtures for the codecs not generated yet (E-AC-3, DTS, TrueHD, Opus, Vorbis) |
 | N21 | As a user, I want sound and picture in step | audio | 8 | Done | `test/e2e/av.py` median offset under 80 ms at start; same check fails with a deliberate 300 ms delay; drift after 20 minutes still under 80 ms |
 | N22 | As a user, I want music without a video surface | audio | 1 | Review | `playAudioOnly` draws nothing, including embedded cover art; song duration and end are reported; queue advances |
-| N23 | As a user, I want playback to survive the sound device | audio | 3 | Review | No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays |
-| N24 | As a user with surround speakers, I want every channel on its own speaker | audio | 3p | Review | A 5.1 file on a 5.1 sink puts each channel on its speaker; stereo and AUX sinks get a downmix (`test/engine/multichannel.py`); required before N50 |
-| N25 | As a user whose sound arrives late, I want to set an audio delay | tui, audio | 2p | Review | Settings > Playback > Audio delay, positive delays the sound (as in mpv and VLC), -500 to 200 ms in 50 ms steps, saved, applies from the next playback, honoured by both engines with the same sign. Not seen on screen, not heard on a device |
-| N26 | As a user with no audio device, I want to be told | tui, audio | 3p | Review | Banner shown from the engine reporting no sound until it clears or playback ends. Known limits: mpv does not reopen a device; on the native engine N27 retries and detects a lost device (dummy-only server unit-tested only); nothing checked while idle; not shown in the `--window` window. Not seen on screen, not tried with a real missing device |
+| N23 | As a user, I want playback to survive the sound device | audio | 3 | Done | No device or a removed device ends in `Failed` or continued playback, never a hang; a video without audio plays. Accepted on N27's evidence (qa, private null sinks) and the engine cases without audio |
+| N24 | As a user with surround speakers, I want every channel on its own speaker | audio | 3p | Done | A 5.1 file on a 5.1 sink puts each channel on its speaker; stereo and AUX sinks get a downmix (`test/engine/multichannel.py`); required before N50. qa reviewed (MSG-0041); `multichannel.py` 4/4; no real speakers |
+| N25 | As a user whose sound arrives late, I want to set an audio delay | tui, audio | 2p | Done | Settings > Playback > Audio delay, positive delays the sound (as in mpv and VLC), -500 to 200 ms in 50 ms steps, saved, applies from the next playback, honoured by both engines with the same sign. Not seen on screen, not heard on a device. qa reviewed (MSG-0075, MSG-0085); row seen on screen. Server delay is now automatic (N66), so this is for what the server does not know |
+| N26 | As a user with no audio device, I want to be told | tui, audio | 3p | Done | Banner shown from the engine reporting no sound until it clears or playback ends. Known limits: mpv does not reopen a device; on the native engine N27 retries and detects a lost device (dummy-only server unit-tested only); nothing checked while idle; not shown in the `--window` window. Not seen on screen, not tried with a real missing device. qa reviewed (MSG-0075, MSG-0085); banner seen on screen; no real missing device |
 | N27 | As a user whose sound device goes away, I want sound to come back without restarting playback | audio | 5p | Done | Both a device lost mid-playback and none at start are detected (N26 banner shown); when a default device is available again, sound resumes in the current playback, in sync, and the banner clears; playback never hangs meanwhile. Tested on private null sinks, never the real sound card. Limits: native engine only; private null sinks, no real hardware, plain PulseAudio or ALSA; about 0.2 s of sound lost per hotplug |
-| N28 | As a user, I want the native sync offset to be right: native reads a steady ~40 ms earlier than mpv (suspect: `latencyOf` in `Playback.Audio` counts the device buffer; unproven, R16) | audio | 2p | Todo | Cause shown by measurement; native and mpv median offsets on the same rig and run agree within 20 ms, or the difference is explained and recorded; N21 limits still met |
+| N28 | As a user, I want the native sync offset to be right: native reads a steady ~40 ms earlier than mpv (suspect: `latencyOf` in `Playback.Audio` counts the device buffer; unproven, R16) | audio | 2p | Todo | Cause shown by measurement; native and mpv median offsets on the same rig and run agree within 20 ms, or the difference is explained and recorded; N21 limits still met. Re-measure first: N66 changed what the native clock counts |
 | N29 | Defect (N27): as a user who replugs my sound device quickly, I want the picture to keep moving | audio | 3p | Done | qa, MSG-0092: sink removed and re-added 0.3 s later leaves no output stream; the banner clears, picture and position freeze about 5.7 s until the 5 s stall detection reopens (6 of 6; 3 of 6 with a 3 s gap; recovers each time). Cause per `audio` (MSG-0097): SDL 3.4.20 on PipeWire; fixed, `qa` passed. Done when replug at 0.3 s and 3 s gaps never freezes the picture for more than 1 s, on private null sinks. Limits: native engine only; private null sinks, no real hardware, plain PulseAudio or ALSA; about 0.2 s of sound lost per hotplug |
+| N66 | As a user whose sound arrives late, I want the player to allow for it by itself | audio | 5p | Done | PipeWire's delay for our stream drives the native clock; no answer keeps the old estimate. qa: private server only (9a87879, b21d37c). Not tried: Bluetooth, real hardware beyond the stakeholder's wired run |
 
 ## Sprint 3: controls, state and TUI
 
@@ -53,6 +54,8 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N34 | As a user, I want the native player behind every existing control | tui | 5p | Review | Cinema view, Now Playing, queue next/previous, autoplay, remote commands, SIGTERM/SIGHUP stopped report and return-after-failure behave as with mpv; `test/e2e/e2e.sh check` passes on the native engine, with a test-only replacement for `--loop-file=inf` |
 | N35 | As a user, I want `--demo` to resume and seek | jellyfin, graphics | 3 | Todo | Demo film has a 30-minute timeline without mpv's `edl://`; resume picture within 2 s |
 | N36 | As a user of a terminal without Kitty graphics, I want `--window` to keep showing video | graphics | 8 | Done | Our own window (no external player) with picture, subtitles and aspect handled as in the terminal; all TUI controls work; in the window space pauses, left/right seek and up/down set volume, with the same steps as the terminal video view (keys match the terminal, not mpv's window), `f` toggles fullscreen, `q` or closing it stops with a final report; music opens no window; without the flag no window ever opens. A window under 2 px must not freeze the video (fixed, MSG-0072). Limits: virtual display only; maximize emulated; no ASS/PGS in the window, Wayland, HiDPI or real desktop; tiny-window fix and no-window-without-flag checked by reading, not run |
+| N67 | As a user, I want the partly watched mark to say how far I got | tui | 1p | Done | ◔ ◑ ◕ by thirds; ASCII `~` (b8483ea, qa); font falls back for the glyphs |
+| N68 | As a user, I want one key to switch subtitles on, and another to choose | main | 2p | Doing | `c` on/off (last used, else preferred language, else first), `C` list, chapter list moves to `b`. Written, **not built or tested, uncommitted** |
 
 ## Sprint 4: Jellyfin streaming
 
@@ -76,7 +79,7 @@ Until N50, the native engine is chosen by a development switch and mpv stays the
 | N56 | As a user, I want text subtitles | graphics | 8 | Review | SRT, VTT, mov_text and ASS/SSA (styles and embedded fonts) show at the right time, also after seek and while paused |
 | N51 | As a user, I want picture subtitles | graphics | 5 | Review | PGS, DVD and DVB subtitles show, scaled with the picture |
 | N52 | As a user, I want external subtitles from the server | jellyfin | 2 | Review | Listed after embedded ones in order with title and language, fetched with the header and N41's rules; one that fails to load leaves the others' numbering intact |
-| N53 | As a user, I want to choose audio and subtitle tracks while playing | audio, graphics | 3 | Doing | Audio switch is audible without restarting playback; subtitle switch including off; initial choice and preferences applied; selection reported with Jellyfin indexes (`test/e2e/tracks.py`) |
+| N53 | As a user, I want to choose audio and subtitle tracks while playing | audio, graphics | 3 | Doing | Audio switch is audible without restarting playback; subtitle switch including off; initial choice and preferences applied; selection reported with Jellyfin indexes (`test/e2e/tracks.py`). Left: `tracks.py` on the native engine; keys change with N68 |
 | N54 | As a user, I want hardware decoding where it works | graphics | 5 | Review | Used when available, software otherwise or on mid-stream error, without the user choosing; no worse sync or leak |
 | N55 | As a user, I want heavy files to play | graphics | 8 | Todo | 1080p H.264 and HEVC at source rate in software on this machine; 4K and 10-bit/HDR measured and recorded, HDR tone-mapped to SDR; frames dropped before audio suffers; CPU and memory compared with mpv |
 
@@ -164,7 +167,9 @@ those are not carried over.
 Real speakers, screen and Jellyfin server. In the project directory, run `LAZYFIN_ENGINE=native cabal run lazyfin`
 in Ghostty or kitty and sign in (`--demo` does not play on the native engine yet). For each step note pass or fail;
 for a failure, what you saw, and the file's codecs. No banner should appear while a device works.
-None of this has been tried on real hardware or a real server.
+
+**Stakeholder run, 2026-12-23:** played part of a film on the native engine, amp and wired headphones: no noticeable
+delay. The other steps are not reported; Bluetooth is untested.
 
 | # | Do | Expected |
 |---|---|---|
@@ -172,9 +177,9 @@ None of this has been tried on real hardware or a real server.
 | 2 | `space`, `[`, `]`, `{`, `}`, `-`, `+`, `m` | Each acts at once; sound and position follow |
 | 3 | Watch someone talking: at the start, after a pause, after a seek, at 1.5x (`>`) | Lips and voice agree each time; if not, note whether sound is early or late |
 | 4 | As 3, after 20 minutes | Still agree |
-| 5 | Only if sound is late (Bluetooth, HDMI): `S` > Audio delay, negative value, play again | Sync improves; a positive value makes it worse |
+| 5 | Only if sound is late (Bluetooth, HDMI): the delay the server reports is allowed for by itself; if still late, `S` > Audio delay, negative value, play again | Sync improves; a positive value makes it worse |
 | 6 | Play music | Sound, no picture or window; next track follows |
-| 7 | Play a film with several audio and subtitle tracks: `a`, `c`, subtitles off; try text, ASS or PGS, and external subtitles if available | The choice takes effect at the same position; subtitles appear in time with speech |
+| 7 | Play a film with several audio and subtitle tracks: `a`, `C` to choose, `c` off and on (needs N68); try text, ASS or PGS, and external subtitles if available | The choice takes effect at the same position; subtitles appear in time with speech |
 | 8 | Stop halfway (`s`; under 5% Jellyfin keeps no resume point), check the Jellyfin web client, then `p` again | Server shows the position; playback resumes there |
 | 9 | `S` > Max bitrate, set low, play a film; pause, seek | Server dashboard shows a transcode; it plays, pauses and seeks (N42 is not accepted yet, so a failure is possible) |
 | 10 | Quit, then `LAZYFIN_ENGINE=native cabal run lazyfin -- --window`; play a film | A window of ours with picture, subtitles and right aspect |

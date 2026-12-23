@@ -31,10 +31,13 @@ Nine agents, one per role. All deployed in every sprint.
 
 ## Board
 
-Story detail is in `PRODUCT_BACKLOG.md`.
+Story detail is in `PRODUCT_BACKLOG.md`. Teammates are started when there is work for them.
 
-| Todo | In progress | Review | Done |
-|---|---|---|---|
-| N36 leftovers, N40, N42-N46, N55, N35 | N65 SDL3 (`audio`, `graphics`, `devops`), N02 (`audio`), N10 (`devops`) | N25, N26 (`qa`), N00 (`owner`), N11-N14, N34 (opt-in, not accepted) | N01, N41, N64 |
+| Status | Stories |
+|---|---|
+| Todo | N28, N35, N42, N43, N45, N46, N47, N50, N55, N60, N61, N62, N63 |
+| Doing | N10, N20, N40, N53, N68 |
+| Review | N00, N02, N11, N12, N13, N14, N22, N30, N31, N32, N33, N34, N51, N52, N54, N56 |
+| Done | N01, N21, N23, N24, N25, N26, N27, N29, N36, N41, N44, N64, N65, N66, N67 |
 
-Sprint totals wait for re-estimates from the new role owners.
+Review means built, with an acceptance criterion not yet shown. N64 is superseded by N65.
