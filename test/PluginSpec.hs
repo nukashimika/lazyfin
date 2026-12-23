@@ -13,7 +13,7 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 import System.IO
-import System.Process
+import System.Process hiding (runCommand)
 import System.Posix.Files (fileMode, getFileStatus)
 import System.Posix.Temp (mkdtemp)
 import System.Timeout (timeout)
@@ -301,3 +301,77 @@ spec = describe "plugins" $ do
         next >>= \case
           IncomingPlay [item] -> itemName item `shouldBe` "A Quiet Frontier"
           other -> expectationFailure (show other)
+
+  it "runs the example history plugin" $ do
+    script <- readFile "examples/plugins/history.lua"
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "history.lua") script
+      createDirectory (dir </> "data")
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      threadDelay 1000000
+      states <- listPlugins (interfaceHooks host)
+      closePlugins host
+      map pluginState states `shouldBe` [PluginOn]
+
+  it "offers a command that shows a list and a prompt" $ do
+    mock <- mockBackend
+    let script =
+          "local rows = { 'one', 'two' }\n\
+          \lazyfin.command('History', function()\n\
+          \  lazyfin.list('History', {\n\
+          \    items = function() return rows end,\n\
+          \    show = function(x) return { title = x, detail = '!' } end,\n\
+          \    open = function(x) lazyfin.prompt('Note for ' .. x, function(t) lazyfin.notify(x .. ': ' .. t) end) end,\n\
+          \    actions = { d = { 'Remove', function(x) table.remove(rows, 1) end } },\n\
+          \  })\n\
+          \end)\n"
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "a.lua") script
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      told <- newChan
+      let next = timeout 5000000 (readChan told) >>= maybe (fail "nothing came") pure
+          hooks = interfaceHooks host
+      bracket (forkIO (listenRemote (hookBackend host mock) (writeChan told))) (\t -> killThread t >> closePlugins host) $ \_ -> do
+        threadDelay 500000
+        map pluginCommands <$> listPlugins hooks >>= (`shouldBe` [["History"]])
+        runCommand hooks "a" "History"
+        IncomingAsk "a" ident (AskList _ rows keys) <- next
+        (rows, keys) `shouldBe` ([("one", "!"), ("two", "!")], [('d', "Remove")])
+        chose hooks "a" ident 0 (Just 'd')
+        next >>= (`shouldBe` IncomingAsk "a" ident (AskList "History" [("two", "!")] [('d', "Remove")]))
+        chose hooks "a" ident 0 Nothing
+        IncomingAsk "a" number (AskText "Note for two" False) <- next
+        typed hooks "a" number "good"
+        next >>= (`shouldBe` IncomingMessage "two: good")
+
+  it "can see the queue, add to it and step through it" $ do
+    mock <- mockBackend
+    item : _ <- either (fail . show) pure =<< resumeItems mock
+    let script =
+          "lazyfin.after(0.5, function()\n\
+          \  local queue = lazyfin.queue.list()\n\
+          \  lazyfin.notify(queue.current .. ' of ' .. #queue.items .. ' ' .. queue.items[1].name)\n\
+          \  lazyfin.queue.add(queue.items[1].id)\n\
+          \  lazyfin.queue.play_next(queue.items[1].id)\n\
+          \  lazyfin.player.next()\n\
+          \  lazyfin.player.previous()\n\
+          \end)\n"
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
+      writeFile (dir </> "a.lua") script
+      program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+      host <- loadPlugins program ["--plugin-host"] dir
+      queueChanged (interfaceHooks host) [item] 0
+      told <- newChan
+      let next = timeout 5000000 (readChan told) >>= maybe (fail "nothing came") pure
+      bracket (forkIO (listenRemote (hookBackend host mock) (writeChan told))) (\t -> killThread t >> closePlugins host) $ \_ -> do
+        next >>= (`shouldBe` IncomingMessage ("1 of 1 " <> itemName item))
+        replicateM 4 next >>= \got -> map stepName got `shouldBe` ["add", "next in queue", "next", "previous"]
+  where
+    stepName = \case
+      IncomingQueue False _ -> "add" :: String
+      IncomingQueue True _ -> "next in queue"
+      IncomingNext -> "next"
+      IncomingPrevious -> "previous"
+      other -> show other

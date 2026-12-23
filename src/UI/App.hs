@@ -20,6 +20,7 @@ import qualified Graphics.Vty as V
 import Graphics.Vty.CrossPlatform (mkVty)
 import System.Environment (lookupEnv)
 
+import qualified Core.Queue as Q
 import Core.Types
 import qualified Terminal.Graphics as Graphics
 import UI.Base
@@ -89,8 +90,18 @@ handle env e = do
   modify $ \st -> if focus st == FPanel && FPanel `notElem` regions st then st{focus = FMain} else st
   wantPosters env
   noteSelection env
+  noteQueue env
   -- Said after every event, so the video can never outlive the view that shows it.
   forM_ (graphics env) $ \g -> gets videoRect >>= liftIO . Graphics.setVideo g
+
+noteQueue :: Env -> M ()
+noteQueue env = do
+  now <- gets (maybe ([], 0) (\q -> (Q.items q, Q.position q)) . queue)
+  let brief = (map itemId (fst now), snd now)
+  seen <- gets queueSeen
+  unless (brief == seen) $ do
+    modify $ \st -> st{queueSeen = brief}
+    liftIO (uncurry (queueChanged (plugins env)) now)
 
 -- | Plugins hear of a selection once it has rested.
 noteSelection :: Env -> M ()
@@ -189,6 +200,7 @@ menuKey m = \case
     | k `elem` [V.KChar 'G', V.KEnd] -> at maxBound
     | k `elem` [V.KEnter, V.KChar 'l', V.KRight, V.KChar ' '], e : _ <- drop (mCursor m) (mEntries m) -> close >> eRun e
     | k `elem` [V.KEsc, V.KChar 'h', V.KLeft, V.KChar 'q', V.KBS] -> close
+  V.KChar c | (run : _) <- [r | (key, _, r) <- mKeys m, key == c] -> close >> run (mCursor m)
   _ -> pure ()
   where
     close = modify $ \st -> st{menu = Nothing}

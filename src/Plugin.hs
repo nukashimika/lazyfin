@@ -11,13 +11,14 @@ knows nothing of it.
 -}
 module Plugin (Host, loadPlugins, closePlugins, hookPlayer, hookBackend, interfaceHooks, onNotice, pluginProcess) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent
 import Control.Exception
 import Control.Monad
 import Data.Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.Aeson.Types (Pair, parseMaybe)
+import Data.Aeson.Types (Pair, Parser, parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as B8
 import qualified Data.ByteString.Lazy as BL
@@ -40,7 +41,7 @@ import System.FilePath (takeBaseName, takeDirectory, takeExtension, takeFileName
 import System.IO
 import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (sigKILL, signalProcess)
-import System.Process
+import System.Process hiding (runCommand)
 import System.Timeout (timeout)
 
 import Core.Types
@@ -62,8 +63,10 @@ data Host = Host
   , current :: IORef (Maybe Player)
   , prepared :: IORef (Maybe (Text, [Pair])) -- ^ what was last asked for, by its URL
   , playback :: IORef (Maybe [Pair]) -- ^ what is playing, as of now
+  , queued :: IORef ([Item], Int) -- ^ the queue, as the interface last had it
   , signedIn :: IORef (Maybe (Backend, Incoming -> IO ())) -- ^ the library, and the way to the interface
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
+  , commands :: IORef [(Text, Text)] -- ^ plugin, command
   }
 
 -- | A plugin file, and its process unless it is disabled.
@@ -84,7 +87,7 @@ loadPlugins program args dir = do
   host <-
     Host dir (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
-      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef (Left [])
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef []
   scan host >>= writeIORef (loaded host)
   pure host
 
@@ -120,6 +123,20 @@ runningNow host = concatMap (maybe [] pure . running) <$> readIORef (loaded host
 
 broadcast :: Host -> Text -> [Pair] -> IO ()
 broadcast host event fields = runningNow host >>= mapM_ (\r -> writeChan (queue r) (Just (eventMessage event fields)))
+
+tellPlugin :: Host -> Text -> Text -> [Pair] -> IO ()
+tellPlugin host plugin event fields = do
+  all' <- readIORef (loaded host)
+  for_ [r | l <- all', name l == plugin, Just r <- [running l]] $ \r ->
+    writeChan (queue r) (Just (eventMessage event fields))
+
+-- | A list or a prompt, as the prelude words it.
+asked' :: Value -> Parser (Int, Ask)
+asked' = withObject "ui" $ \o ->
+  (,) <$> o .: "list" <*> (AskList <$> o .: "title" <*> o .: "rows" <*> (keyed <$> o .:? "keys" .!= []))
+    <|> (,) <$> o .: "prompt" <*> (AskText <$> o .: "label" <*> o .:? "secret" .!= False)
+  where
+    keyed named = [(k, label) | (key, label) <- named, Just (k, "") <- [T.uncons key]]
 
 eventMessage :: Text -> [Pair] -> Value
 eventMessage event fields = object ["event" .= event, "data" .= object fields]
@@ -162,7 +179,13 @@ listing host =
       Nothing -> pure PluginOff
       Just r -> (\broken -> if broken then PluginFailed else PluginOn) <$> readIORef (failed r)
     kept <- withMVar (vault host) $ \_ -> secretsFile (name l) >>= readStore
-    pure $ PluginInfo (name l) state [(Key.toText k, v /= Null) | Right o <- [kept], (k, v) <- KeyMap.toList o])
+    offered <- readIORef (commands host)
+    pure $
+      PluginInfo
+        (name l)
+        state
+        [(Key.toText k, v /= Null) | Right o <- [kept], (k, v) <- KeyMap.toList o]
+        [c | state == PluginOn, (plugin, c) <- offered, plugin == name l])
 
 -- | One file per plugin, apart from what the plugin itself may read and write.
 secretsFile :: Text -> IO FilePath
@@ -207,6 +230,11 @@ interfaceHooks host =
     , setSecret = storeSecret host
     , itemSelected = browsed "select"
     , itemOpened = browsed "open"
+    , runCommand = \plugin c -> tellPlugin host plugin "command" ["name" .= c]
+    , chose = \plugin ident at key ->
+        tellPlugin host plugin "chose" (["id" .= ident, "index" .= (at + 1)] ++ ["key" .= T.singleton k | Just k <- [key]])
+    , typed = \plugin ident text -> tellPlugin host plugin "typed" ["id" .= ident, "text" .= text]
+    , queueChanged = \items at -> writeIORef (queued host) (items, at)
     }
   where
     browsed event account item =
@@ -265,6 +293,10 @@ serve host plugin program args broken inbox =
     field said key = KeyMap.lookup key said >>= parseMaybe parseJSON
     obey said = do
       for_ (field said "notify") (notify host)
+      for_ (field said "register") $ \c ->
+        atomicModifyIORef' (commands host) (\cs -> (filter (/= (plugin, c)) cs ++ [(plugin, c)], ()))
+      for_ (field said "ui" >>= decodeStrict . encodeUtf8 >>= parseMaybe asked') $ \(ident, what) ->
+        readIORef (signedIn host) >>= mapM_ (\(_, emit) -> emit (IncomingAsk plugin ident what))
       let asked = case field said "command" :: Maybe Text of
             Just "pause" -> SetPaused <$> field said "value"
             Just "seek" -> SeekTo <$> field said "value"
@@ -287,6 +319,9 @@ answer host plugin = \case
   "state" -> do
     now <- readIORef (playback host)
     pure $ object ["reply" .= fmap object now]
+  "queue" -> do
+    (items, at) <- readIORef (queued host)
+    pure $ object ["reply" .= object ["items" .= map (object . itemEntry) items, "current" .= (at + 1)]]
   other
     | Just key <- T.stripPrefix "secret:" other -> secret host plugin key
     | otherwise ->
@@ -312,7 +347,11 @@ libraryCall backend emit question = case verb of
         , let ItemId i = libraryId l
         ]
   "item" -> one (pure . Right . entry)
-  "play" -> one (\i -> Right (Bool True) <$ emit (IncomingPlay [i]))
+  "play" -> one (\i -> send (IncomingPlay [i]))
+  "play_next" -> one (\i -> send (IncomingQueue True [i]))
+  "queue_add" -> one (\i -> send (IncomingQueue False [i]))
+  "next" -> send IncomingNext
+  "previous" -> send IncomingPrevious
   "watched" -> done (setPlayed backend (ItemId about) True)
   "unwatched" -> done (setPlayed backend (ItemId about) False)
   "favorite" -> done (setFavorite backend (ItemId about) True)
@@ -320,6 +359,7 @@ libraryCall backend emit question = case verb of
   _ -> pure (Left ("unknown question " <> verb))
   where
     (verb, about) = T.drop 1 <$> T.breakOn ":" question
+    send message = Right (Bool True) <$ emit message
     said :: IO (Either ApiError a) -> (a -> Value) -> IO (Either Text Value)
     said act shape = either (Left . T.pack . show) (Right . shape) <$> act
     items act = said act (toJSON . map entry)
@@ -329,11 +369,7 @@ libraryCall backend emit question = case verb of
         Left e -> pure (Left (T.pack (show e)))
         Right (found : _) -> act found
         Right [] -> pure (Left "no such item")
-    entry i =
-      object $
-        describe i
-          ++ ["position" .= itemPosition i, "watched" .= itemPlayed i, "favorite" .= itemFavorite i]
-          ++ ["duration" .= d | Just d <- [itemRuntime i]]
+    entry = object . itemEntry
 
 {- | The plugins' view of the library: what is being played, and by whom. Their
 messages arrive the way another device's would.
@@ -352,6 +388,13 @@ hookBackend host backend =
           writeIORef (prepared host) (Just (playUrl request, describe item ++ ["user" .= accountUser a | Just a <- [account]]))
         pure result
     }
+
+-- | An item as the library and the queue give it.
+itemEntry :: Item -> [Pair]
+itemEntry i =
+  describe i
+    ++ ["position" .= itemPosition i, "watched" .= itemPlayed i, "favorite" .= itemFavorite i]
+    ++ ["duration" .= d | Just d <- [itemRuntime i]]
 
 -- | An item as plugins see it.
 describe :: Item -> [Pair]
@@ -629,6 +672,8 @@ setUp stored ask = do
   register "__notify" $ do
     message <- Lua.tostring 1
     for_ message $ \m -> Lua.liftIO (tell ["notify" .= decodeUtf8Lenient (B.take 1000 m)])
+  register "__ui" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["ui" .= decodeUtf8Lenient raw]))
+  register "__register" $ Lua.tostring 1 >>= mapM_ (\raw -> Lua.liftIO (tell ["register" .= decodeUtf8Lenient (B.take 100 raw)]))
   register "__pause" $ Lua.toboolean 1 >>= \paused -> command "pause" ["value" .= paused]
   register "__seek" $ number "seek"
   register "__seek_by" $ number "seek_by"
@@ -737,11 +782,69 @@ prelude =
   \local function plain(verb) return function() return ask(verb) end end\n\
   \local function flag(yes, no) return function(id, on) return ask((on and yes or no) .. ':' .. tostring(id)) end end\n\
   \lazyfin.play = about('play')\n\
+  \lazyfin.player.next, lazyfin.player.previous = plain('next'), plain('previous')\n\
+  \lazyfin.queue = { add = about('queue_add'), play_next = about('play_next'), list = plain('queue') }\n\
   \lazyfin.library = { search = about('search'), children = about('children'), item = about('item'),\n\
   \  resume = plain('resume'), next_up = plain('next_up'), latest = plain('latest'), libraries = plain('libraries'),\n\
   \  set_watched = flag('watched', 'unwatched'), set_favorite = flag('favorite', 'unfavorite') }\n\
   \function lazyfin.secret(name) return ask('secret:' .. tostring(name)) end\n\
+  \local ui, encode, offer = __ui, __encode, __register\n\
+  \local lists, prompts, commands, asked = {}, {}, {}, 0\n\
+  \local function show(id)\n\
+  \  local l = lists[id]\n\
+  \  local items = l.spec.items\n\
+  \  if type(items) == 'function' then items = items() end\n\
+  \  l.items = items or {}\n\
+  \  local rows, keys = {}, {}\n\
+  \  for i, item in ipairs(l.items) do\n\
+  \    local row = item\n\
+  \    if l.spec.show then row = l.spec.show(item) end\n\
+  \    if type(row) ~= 'table' then row = { title = row } end\n\
+  \    rows[i] = { tostring(row.title), tostring(row.detail or '') }\n\
+  \  end\n\
+  \  if #rows == 0 then return lazyfin.notify(l.title .. ': nothing there') end\n\
+  \  for key, action in pairs(l.spec.actions or {}) do keys[#keys + 1] = { key, action[1] } end\n\
+  \  if #keys == 0 then keys = nil end\n\
+  \  ui(encode({ list = id, title = l.title, rows = rows, keys = keys }))\n\
+  \end\n\
+  \function lazyfin.list(title, spec)\n\
+  \  asked = asked + 1\n\
+  \  lists = { [asked] = { title = tostring(title), spec = spec } }\n\
+  \  show(asked)\n\
+  \end\n\
+  \function lazyfin.prompt(label, done, options)\n\
+  \  asked = asked + 1\n\
+  \  prompts = { [asked] = done }\n\
+  \  ui(encode({ prompt = asked, label = tostring(label), secret = options and options.secret or false }))\n\
+  \end\n\
+  \function lazyfin.confirm(question, done)\n\
+  \  lazyfin.list(question, { items = { 'Yes', 'No' }, open = function(answer) done(answer == 'Yes') end })\n\
+  \end\n\
+  \function lazyfin.command(name, fn)\n\
+  \  commands[name] = fn\n\
+  \  offer(name)\n\
+  \end\n\
   \function __emit(event, data)\n\
+  \  if event == 'command' then\n\
+  \    if commands[data.name] then return commands[data.name]() end\n\
+  \    return\n\
+  \  elseif event == 'typed' then\n\
+  \    local done = prompts[data.id]\n\
+  \    prompts[data.id] = nil\n\
+  \    if done then return done(data.text) end\n\
+  \    return\n\
+  \  elseif event == 'chose' then\n\
+  \    local l = lists[data.id]\n\
+  \    if not l then return end\n\
+  \    local item = l.items[data.index]\n\
+  \    if not data.key then\n\
+  \      if l.spec.open then return l.spec.open(item) end\n\
+  \      return\n\
+  \    end\n\
+  \    l.spec.actions[data.key][2](item)\n\
+  \    if lists[data.id] then show(data.id) end\n\
+  \    return\n\
+  \  end\n\
   \  if event == 'timer' then\n\
   \    local t = timers[data.id]\n\
   \    if not t then return end\n\
@@ -752,4 +855,4 @@ prelude =
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
   \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
-  \__timer, __store_get, __store_set, __store_all = nil\n"
+  \__timer, __store_get, __store_set, __store_all, __ui, __register = nil\n"

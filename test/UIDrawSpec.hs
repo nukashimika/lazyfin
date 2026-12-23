@@ -57,7 +57,7 @@ spec = do
     mapM_ (screen' `shouldContain`) ["▌◑ Half", "✓ Seen", "★", "50m left"]
 
   it "lists plugins and their state in the settings" $ do
-    let rows = settingRows allowed Nothing [PluginInfo "scrobble" PluginFailed []]
+    let rows = settingRows allowed Nothing [PluginInfo "scrobble" PluginFailed [] []]
         screen' = render (120, 35) (showing rows){dest = DSettings}
     mapM_ (screen' `shouldContain`) ["Plugins", "scrobble            Failed", "Reload"]
 
@@ -106,7 +106,7 @@ spec = do
     keys forbidden `shouldNotContain` "record"
 
   it "shows a choice menu with its current value" $ do
-    let m = Menu "Sort" [Entry "Name" "" (Just True) (pure ()), Entry "Rating" "" (Just False) (pure ())] 0
+    let m = Menu "Sort" [Entry "Name" "" (Just True) (pure ()), Entry "Rating" "" (Just False) (pure ())] 0 []
     let screen' = render (100, 20) st{menu = Just m}
     screen' `shouldContain` "● Name"
     screen' `shouldContain` "○ Rating"

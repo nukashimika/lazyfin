@@ -200,7 +200,15 @@ data Incoming
   | IncomingCommand PlayerCommand
   | IncomingNext
   | IncomingPrevious
+  | IncomingQueue Bool [Item] -- ^ True: play them next
   | IncomingMessage Text
+  | IncomingAsk Text Int Ask -- ^ a plugin's list or prompt, and its number
+  deriving stock (Eq, Show)
+
+-- | What a plugin asks the viewer.
+data Ask
+  = AskList Text [(Text, Text)] [(Char, Text)] -- ^ title, rows with detail, extra keys
+  | AskText Text Bool -- ^ label; True masks what is typed
   deriving stock (Eq, Show)
 
 data ApiError
@@ -367,6 +375,7 @@ data PluginInfo = PluginInfo
   { pluginName :: Text
   , pluginState :: PluginState
   , pluginSecrets :: [(Text, Bool)] -- ^ those it has asked for, and whether each is set
+  , pluginCommands :: [Text] -- ^ what the viewer can start
   }
   deriving stock (Eq, Show)
 
@@ -377,4 +386,8 @@ data Plugins = Plugins
   , setSecret :: Text -> Text -> Secret -> IO (Either Text ()) -- ^ plugin, name; empty forgets it
   , itemSelected :: Maybe Account -> Item -> IO ()
   , itemOpened :: Maybe Account -> Item -> IO ()
+  , runCommand :: Text -> Text -> IO () -- ^ plugin, command
+  , chose :: Text -> Int -> Int -> Maybe Char -> IO () -- ^ plugin, list, row from 0, extra key
+  , typed :: Text -> Int -> Text -> IO () -- ^ plugin, prompt, what was typed
+  , queueChanged :: [Item] -> Int -> IO () -- ^ what is queued, and which of them is current
   }

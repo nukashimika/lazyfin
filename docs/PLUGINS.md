@@ -51,6 +51,11 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.library.libraries()`, `item(id)` | The libraries (`id`, `name`, `kind`); one item |
 | `lazyfin.library.set_watched(id, on)`, `set_favorite(id, on)` | Changes them on the server |
 | `lazyfin.play(id)` | Plays an item, from where it was left |
+| `lazyfin.player.next()`, `previous()` | Steps through the queue |
+| `lazyfin.queue.add(id)`, `play_next(id)`, `list()` | Queues an item; `list()` gives `items` and `current` (counted from 1) |
+| `lazyfin.command(name, fn)` | Something you start: listed under the plugin in Settings |
+| `lazyfin.list(title, {items, show, open, actions})` | A list; `actions = { d = {"Remove", fn} }` adds a key |
+| `lazyfin.prompt(label, fn, {secret = true})`, `confirm(question, fn)` | A line of text; yes or no |
 | `lazyfin.now()` | Seconds since 1970 |
 | `lazyfin.api` | `0` |
 
@@ -84,6 +89,8 @@ lazyfin.list("History", {
 The same style for `prompt`, `confirm` and `overlay`. A lower layer of state and events only if a real plugin
 cannot be written this way.
 
+`examples/plugins/history.lua` is a working example.
+
 ## To do
 
 **Foundation**
@@ -92,8 +99,6 @@ cannot be written this way.
 - [x] A plugin that fails or loops is switched off alone
 - [x] Each plugin in its own process, so one cannot delay or crash another
 - [x] A hang inside a built-in (a pathological string pattern) is stopped too
-- [ ] Memory limit
-- [ ] Operating-system sandbox for the process (today only Lua is restricted)
 - [x] A way to list, disable and reload plugins
 
 **Events and control**
@@ -108,7 +113,7 @@ cannot be written this way.
   - [x] events for track, speed, volume and chapter changes
   - [ ] read at any time: position, tracks, chapters, speed, volume, queue
   - [x] control speed, volume, mute, audio and subtitle tracks, chapters
-  - [ ] next, previous, queue and playing a chosen item (these live in the interface)
+  - [x] next, previous, queue and playing a chosen item
 
 **Next: what the rest depends on**
 - [x] A plugin can ask and get an answer (a result, or `nil` and an error)
@@ -119,7 +124,7 @@ cannot be written this way.
 - [ ] Change data before it is used (`filter`), starting with subtitle lines
 - [x] The current time
 - [x] Storage per plugin
-- [ ] List screens with search, posters and progress; prompts
+- [x] Lists and prompts (search and posters still to do)
 - [ ] Keys, commands and menu entries, shown in `?`
 - [ ] Overlays of text and images over menus and video, drawn by Lazyfin:
   - [ ] test that they layer cleanly over video (the unknown)

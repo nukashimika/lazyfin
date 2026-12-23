@@ -203,7 +203,7 @@ keyBar st = Widget Greedy Fixed $ do
 -- | The few keys that act on what has focus.
 hints :: St -> [(Text, Text)]
 hints st
-  | isJust (menu st) = [("enter", "Choose"), ("esc", "Close")]
+  | Just m <- menu st = [("enter", "Choose")] <> [(T.singleton k, clean what) | (k, what, _) <- mKeys m] <> [("esc", "Close")]
   | otherwise = take 6 $ watch <> case focus st of
       FSearch -> [("enter", "Results"), ("esc", "Back")]
       FSide -> [("/", "Search")]

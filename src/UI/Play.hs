@@ -16,6 +16,7 @@ import System.Timeout (timeout)
 
 import qualified Core.Queue as Q
 import Core.Session (playItem)
+import Brick.Widgets.Edit (editorText)
 import Core.Types
 import UI.Base
 import UI.Browse
@@ -262,7 +263,14 @@ incoming env = \case
   IncomingCommand c -> command c
   IncomingNext -> skipBy env 1
   IncomingPrevious -> skipBy env (-1)
+  IncomingQueue next new -> enqueueItems next new
   IncomingMessage t -> info t
+  IncomingAsk plugin ident (AskText label masked) ->
+    modify $ \st -> st{prompt = Just (Prompt (clean label) (editorText PromptField (Just 1) "") (liftIO . typed (plugins env) plugin ident) masked)}
+  IncomingAsk plugin ident (AskList title rows keys) -> do
+    let pick at key = liftIO (chose (plugins env) plugin ident at key)
+        entries = [Entry (clean label) (clean extra) Nothing (pick at Nothing) | (at, (label, extra)) <- zip [0 ..] rows]
+    modify $ \st -> st{menu = Just (Menu (clean title) entries 0 [(k, label, \at -> pick at (Just k)) | (k, label) <- keys])}
 
 startListening :: Env -> M ()
 startListening env = do

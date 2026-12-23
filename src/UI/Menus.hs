@@ -24,7 +24,7 @@ openMenu title entries = openMenuAt (fromMaybe 0 (findIndex ((== Just True) . eC
 openMenuAt :: Int -> Text -> [Entry] -> M ()
 openMenuAt at title entries
   | null entries = info ("No " <> T.toLower title <> " available")
-  | otherwise = modify $ \st -> st{menu = Just (Menu title entries (max 0 (min at (length entries - 1))))}
+  | otherwise = modify $ \st -> st{menu = Just (Menu title entries (max 0 (min at (length entries - 1))) [])}
 
 entry :: Text -> M () -> Entry
 entry label = Entry label "" Nothing
@@ -44,11 +44,12 @@ prompted masked label submit = modify $ \st -> st{prompt = Just (Prompt label (e
 -- | On or off; with secrets to set, a menu that has both.
 pluginMenu :: Env -> PluginInfo -> M ()
 pluginMenu env p
-  | null (pluginSecrets p) = toggle
+  | null (pluginSecrets p) && null (pluginCommands p) = toggle
   | otherwise =
       openMenuAt 0 (clean plugin) $
         check enabled "Enabled" toggle
-          : [detail (clean key) (if set then "Set" else "") (prompted True (clean key) (\typed -> mapM_ (store key) (nonBlank typed))) | (key, set) <- pluginSecrets p]
+          : [entry (clean c) (background env (runCommand (plugins env) plugin c) (\() -> pure ())) | c <- pluginCommands p]
+          <> [detail (clean key) (if set then "Set" else "") (prompted True (clean key) (\typed -> mapM_ (store key) (nonBlank typed))) | (key, set) <- pluginSecrets p]
           <> [entry ("Clear " <> clean key) (store key "") | (key, True) <- pluginSecrets p]
   where
     plugin = pluginName p
