@@ -93,6 +93,7 @@ struct lf_engine {
   int head, count;
   AVFrame *current; /* the picture last handed out */
   double current_pts;
+  double lead; /* seconds it lately took to prepare a picture */
   unsigned current_serial;
   int box_width, box_height, redraw;
   double stall_reading, stall_since;

@@ -354,6 +354,9 @@ static int advance(lf_engine *e, double *due) {
   }
   if (isnan(t))
     return 0;
+  /* Preparing a picture takes a while, and more of the film passes meanwhile the
+   * faster it plays: start that much early. */
+  t += e->lead * e->speed;
   if (pts > t) {
     *due = fmin((pts - t) / e->speed, 0.01);
     return 0;
@@ -618,12 +621,19 @@ int lf_video_next(lf_engine *e, uint8_t *rgb, size_t capacity,
       int subtitle = e->subtitle;
       double pts = e->current_pts;
       unlock(e);
+      double began = lf_now();
       result = render(e, shown, turns, w, h, rgb);
       av_frame_free(&shown);
       if (result) {
         if (subs && subtitle > 0)
           lf_subs_draw(subs, subtitle - 1, pts, rgb, w, h);
         *width = w, *height = h;
+        /* ponytail: the terminal's own drawing is not counted; measure it on the
+         * screen if the picture still trails. */
+        double took = fmin(lf_now() - began, 0.1);
+        lock(e);
+        e->lead += (took - e->lead) / 8;
+        unlock(e);
         return result;
       }
       /* A black picture for ever would say nothing: give up. */
