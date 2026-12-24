@@ -762,6 +762,9 @@ void lf_close(lf_engine *e) {
   avfilter_graph_free(&e->graph);
   av_buffer_unref(&e->vulkan);
   av_free(e->scaled);
+  av_free(e->spare);
+  for (int i = 0; i < LF_PICTURES; i++)
+    av_free(e->ring[i].rgb);
   lf_queue_free(e->vq);
   lf_queue_free(e->aq);
   lf_clock_free(e->clock);

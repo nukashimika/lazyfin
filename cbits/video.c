@@ -141,6 +141,7 @@ static void attach_device(decoder *d, const AVCodec *codec) {
     return;
   d->codec->opaque = d;
   d->codec->get_format = choose;
+  d->codec->extra_hw_frames = LF_PICTURES + 1; /* the ring and the current one */
   /* Each frame thread holds surfaces, and the hardware has only so many. */
   d->codec->thread_count = 4;
   d->codec->extra_hw_frames = LF_PICTURES + 4; /* the ring and the ones on screen */
@@ -184,7 +185,9 @@ static void keep(lf_engine *e, decoder *d, int hardware) {
   while (e->count == LF_PICTURES && !atomic_load(&e->stop) && e->serial == d->serial)
     wait_for(e, 0.05);
   if (!atomic_load(&e->stop) && e->serial == d->serial) {
-    e->ring[(e->head + e->count) % LF_PICTURES] = (lf_picture){held, pts, d->serial};
+    lf_picture *slot = &e->ring[(e->head + e->count) % LF_PICTURES];
+    slot->frame = held, slot->pts = pts, slot->serial = d->serial;
+    slot->width = slot->height = slot->ready = 0;
     e->count++;
     e->hardware = hardware;
     held = NULL;
@@ -304,6 +307,7 @@ static void take(lf_engine *e) {
   av_frame_unref(e->current);
   av_frame_move_ref(e->current, p->frame);
   av_frame_free(&p->frame);
+  e->taken = p->ready ? e->head : -1;
   e->current_pts = p->pts;
   e->current_serial = p->serial;
   if (!e->seek_pending)
@@ -587,6 +591,55 @@ static int render(lf_engine *e, const AVFrame *f, int turns, int width, int heig
   return 1;
 }
 
+/* With the lock held: scale and convert one of the next pictures ahead of time.
+ * 0: there is none to do. Unlocks while it works. */
+static int prepare(lf_engine *e, AVFrame *held) {
+  if (e->seek_pending || e->current_serial != e->serial)
+    return 0;
+  double t = lf_clock_get(e->clock, e->serial);
+  for (int i = 0; i < e->count && i < LF_READY; i++) {
+    int at = (e->head + i) % LF_PICTURES;
+    lf_picture *p = &e->ring[at];
+    int turns = e->rotation, w, h;
+    if (p->serial != e->serial)
+      return 0;
+    fitted(p->frame, turns, e->box_width, e->box_height, &w, &h);
+    if (p->width == w && p->height == h)
+      continue;
+    /* Not while it would make the picture due next late. */
+    if (i && !e->paused && (e->ring[e->head].pts - t) / e->speed < e->cost)
+      return 0;
+    size_t size = (size_t)w * (size_t)h * 3;
+    if (size > e->spare_room) {
+      av_free(e->spare);
+      e->spare = av_malloc(size);
+      e->spare_room = e->spare ? size : 0;
+    }
+    if (!e->spare || av_frame_ref(held, p->frame) < 0)
+      return 0;
+    AVFrame *frame = p->frame;
+    double pts = p->pts;
+    unsigned serial = p->serial;
+    unlock(e);
+    double began = lf_now();
+    int ok = render(e, held, turns, w, h, e->spare);
+    av_frame_unref(held);
+    double took = fmin(lf_now() - began, 0.1);
+    lock(e);
+    e->cost += (took - e->cost) / 8;
+    /* A seek may have emptied the slot, or filled it again, meanwhile. */
+    if (p->frame == frame && p->pts == pts && p->serial == serial) {
+      uint8_t *rgb = p->rgb;
+      size_t room = p->room;
+      p->rgb = e->spare, p->room = e->spare_room;
+      e->spare = rgb, e->spare_room = room;
+      p->width = w, p->height = h, p->ready = ok;
+    }
+    return 1;
+  }
+  return 0;
+}
+
 int lf_video_next(lf_engine *e, uint8_t *rgb, size_t capacity,
                   int *width, int *height, int timeout_ms) {
   *width = *height = 0;
@@ -620,9 +673,16 @@ int lf_video_next(lf_engine *e, uint8_t *rgb, size_t capacity,
       lf_subs *subs = e->subs;
       int subtitle = e->subtitle;
       double pts = e->current_pts;
+      /* Prepared already: only this thread touches a slot's pixels, so they
+       * stay ours after the lock. */
+      const uint8_t *ready = NULL;
+      if (fresh && e->taken >= 0 && e->ring[e->taken].width == w && e->ring[e->taken].height == h)
+        ready = e->ring[e->taken].rgb;
       unlock(e);
       double began = lf_now();
-      result = render(e, shown, turns, w, h, rgb);
+      if (ready)
+        memcpy(rgb, ready, (size_t)w * (size_t)h * 3);
+      result = ready ? 1 : render(e, shown, turns, w, h, rgb);
       av_frame_free(&shown);
       if (result) {
         if (subs && subtitle > 0)
@@ -647,6 +707,8 @@ int lf_video_next(lf_engine *e, uint8_t *rgb, size_t capacity,
       result = 0;
       break;
     }
+    if (prepare(e, shown))
+      continue;
     wait_for(e, fmin(left, due));
   }
   unlock(e);

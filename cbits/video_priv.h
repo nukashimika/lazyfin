@@ -12,12 +12,18 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
-#define LF_PICTURES 4
+#define LF_PICTURES 8 /* decoded ahead */
+#define LF_READY 3    /* of those, scaled and converted before they are due */
 
 typedef struct lf_picture {
   AVFrame *frame;
   double pts;
   unsigned serial;
+  /* The lf_video_next thread's: RGB24 of frame at width x height. The buffer
+   * stays with the slot; width 0 means nothing was prepared for this frame. */
+  uint8_t *rgb;
+  size_t room;
+  int width, height, ready;
 } lf_picture;
 
 /* Text subtitles (subtitle.c). Slots count from 0 in track id order. Feeding is
@@ -95,6 +101,10 @@ struct lf_engine {
   double current_pts;
   double lead; /* seconds it lately took to prepare a picture */
   unsigned current_serial;
+  int taken;       /* slot current came from, if its pixels are ready; else -1 */
+  uint8_t *spare;  /* lf_video_next thread: the buffer being prepared into */
+  size_t spare_room;
+  double cost;     /* seconds it lately took to prepare one ahead */
   int box_width, box_height, redraw;
   double stall_reading, stall_since;
 
