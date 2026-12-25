@@ -1,7 +1,7 @@
 {-# LANGUAGE MultiWayIf #-}
 
-{- | Sound output: pulls PCM from the engine and feeds SDL3 (ARCHITECTURE.md,
-"Sound output"). Nothing here writes to the terminal.
+{- | Sound output: pulls PCM from the engine and feeds SDL3.
+Nothing here writes to the terminal.
 -}
 module Playback.Audio
   ( AudioOutput (..),

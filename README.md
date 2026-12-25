@@ -19,7 +19,6 @@ Lazyfin plays video itself. Until Lazyfin ships, mpv stays as a fallback: `LAZYF
 with the `kitty` video output in the terminal. `LAZYFIN_HWDEC=no` turns off hardware decoding in Lazyfin's own player.
 
     cabal run lazyfin               # your server
-    cabal run lazyfin -- --demo     # no server; test clips go in ~/.cache/lazyfin (9 MB)
 
 To keep Cabal's store and index inside the project, export `CABAL_DIR="$PWD/.cabal-home"` first.
 
@@ -63,38 +62,26 @@ The libraries are linked dynamically. A binary you give to others must meet thei
 
 Lazyfin itself is GPL-3.0-or-later ([LICENSE](LICENSE)).
 
-## Testing
-
-    scripts/ci.sh              # build with warnings as errors (C and Haskell), then tests
-    SANITIZE=1 scripts/ci.sh   # the same with AddressSanitizer and UBSan in the C code cabal builds
-    test/e2e/e2e.sh check      # play in Ghostty on a virtual display against a fake server
-
-`scripts/ci.sh` also runs the C engine checks in [test/engine](test/engine/README.md), which always use sanitizers and
-need Python 3 and the `ffmpeg` command.
-
-Cabal does not recompile C objects or `.hsc` output when only a header in `cbits/` changes. `scripts/ci.sh` always
-does; after a plain `cabal build`, delete `build/cbits` and the generated `build/Playback/Native.hs` in the build directory.
-
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `src/Core/` | Shared types (`Backend`, `Player`) and report glue (`Session`) |
-| `src/Jellyfin/` | HTTP client, config, mock |
-| `src/Playback/` | Native engine binding, sound output, mpv over JSON IPC, mock |
-| `cbits/` | Native engine in C ([architecture](ARCHITECTURE.md)) |
+| `src/Jellyfin/` | HTTP client, config |
+| `src/Playback/` | Native engine binding, sound output, mpv over JSON IPC |
+| `cbits/` | Native engine in C |
 | `vendor/sdl3-hs/` | SDL3 binding, [patched](vendor/sdl3-hs/PATCHES.md) |
 | `src/Terminal/` | Kitty graphics: detection, video frames, images, sharing output with Vty |
-| `src/UI/` | Brick interface ([design](docs/DESIGN.md)) |
+| `src/UI/` | Brick interface |
 | `src/Plugin.hs`, `src/Plugin/` | Lua plugin host and web requests ([API](docs/PLUGINS.md)) |
 | `examples/plugins/` | Example plugins |
 
-`Core.Queue` is the playback queue. `Backend` and `StartPlayer` are plain records and functions; real and mock are two values.
+`Core.Queue` is the playback queue. `Backend` and `StartPlayer` are plain records and functions.
 Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 
 ## Known limitations
 
-- Used against one real Jellyfin server so far; most testing is against fake ones. Transcoding has not been tried against a real server. See [the feature matrix](docs/FEATURES.md).
+- Used against one real Jellyfin server so far; Transcoding has not been tried against a real server.
 - On a test sound server, sound was last measured 0 to 7 ms from the picture at normal speed, about 21 ms at 1.5x and about 109 ms at 2x (on a loaded machine). Bluetooth is untried. Settings has an audio delay.
 - Trailers are local files only; YouTube trailers are not supported.
 - Home's lists, search results, History, playlists and Live TV lists cannot be sorted or filtered.

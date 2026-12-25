@@ -4,7 +4,7 @@ import Control.Concurrent (forkFinally, forkIO, myThreadId, newEmptyMVar, putMVa
 import Control.Exception (finally, throwTo)
 import Control.Monad (forM_, unless, void, when)
 import Data.IORef (atomicModifyIORef', newIORef)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isJust)
 import System.Environment (getArgs, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (ExitFailure), die)
 import System.FilePath ((</>))
@@ -13,8 +13,6 @@ import System.Posix.Signals (Handler (Catch), installHandler, sigHUP, sigTERM)
 import Core.Types
 import Jellyfin.Client (newBackend)
 import Jellyfin.Config (defaultConfigDir)
-import Jellyfin.Mock (mockBackend)
-import Playback.Mock (startMock)
 import Playback.Mpv
 import Playback.Native
 import Plugin
@@ -30,15 +28,13 @@ main =
 
 interface :: [String] -> IO ()
 interface args = do
-  let demo = "--demo" `elem` args
-  if all (== "--demo") args then pure () else die "usage: lazyfin [--demo]"
+  unless (null args) $ die "usage: lazyfin"
   screen <- Graphics.detect >>= traverse Graphics.newScreen
   display <- any isJust <$> traverse lookupEnv ["DISPLAY", "WAYLAND_DISPLAY"]
   extra <- maybe [] words <$> lookupEnv "LAZYFIN_MPV_ARGS"
   -- mpv stays as the way back until it is removed (N50).
   native <- (/= Just "mpv") <$> lookupEnv "LAZYFIN_ENGINE"
   hardware <- (/= Just "no") <$> lookupEnv "LAZYFIN_HWDEC"
-  silent <- (== Just "null") <$> lookupEnv "LAZYFIN_AUDIO" -- tests: no sound server
   self <- getExecutablePath
   plugins <- loadPlugins self ["--plugin-host"] . (</> "plugins") =<< defaultConfigDir
   let sink s = VideoOut (Graphics.videoArgs s) (Graphics.showFrame s) (Graphics.endVideo s)
@@ -48,7 +44,7 @@ interface args = do
           (Graphics.videoBox s)
           (\(Poster w h rgb) -> Graphics.showPixels s (w, h) rgb)
           (Graphics.endVideo s)
-      own output = startNativeWith defaultNativeConfig{sink = output, hardwareDecode = hardware, nullAudio = silent, lineFilter = subtitleFilter plugins}
+      own output = startNativeWith defaultNativeConfig{sink = output, hardwareDecode = hardware, lineFilter = subtitleFilter plugins}
       engine request
         | not native = mpv request
         | otherwise = own (pictures <$> screen) request
@@ -59,7 +55,7 @@ interface args = do
         | otherwise = refuse request
   -- While the menus are up, so the first film does not wait for the card.
   when (native && hardware && isJust screen) . void $ forkIO prepareGpu
-  backend <- if demo then mockBackend else newBackend
+  backend <- newBackend
   let extended = hookBackend plugins backend
   main' <- myThreadId
   -- A closing terminal can send both; only the first may interrupt, or cleanup would be cut short.
@@ -68,7 +64,7 @@ interface args = do
         already <- atomicModifyIORef' leaving (True,)
         unless already (throwTo main' (ExitFailure 143))
   forM_ [sigTERM, sigHUP] $ \signal -> installHandler signal (Catch leave) Nothing
-  runUI screen (isJust screen) extended (interfaceHooks plugins) (hookPlayer plugins (if demo && isNothing screen && not display then startMock else player))
+  runUI screen (isJust screen) extended (interfaceHooks plugins) (hookPlayer plugins player)
     `finally` (closePlugins plugins >> forM_ screen Graphics.release)
   where
     refuse :: StartPlayer

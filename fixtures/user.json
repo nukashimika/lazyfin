@@ -1,1 +1,0 @@
-{ "Id": "44444444444444444444444444444444", "Name": "demo", "Policy": { "EnableVideoPlaybackTranscoding": true, "EnableLiveTvAccess": true, "EnableLiveTvManagement": false, "EnableRemoteControlOfOtherUsers": false, "EnableSharedDeviceControl": true } }
