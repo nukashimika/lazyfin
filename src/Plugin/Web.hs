@@ -22,6 +22,7 @@ module Plugin.Web
   , webPrelude
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Exception
 import Data.Aeson
@@ -134,6 +135,13 @@ reach = \case
     hi w = fromIntegral (w `shiftR` 8)
     lo = fromIntegral
 
+-- | This machine itself.
+loopback :: SockAddr -> Bool
+loopback = \case
+  SockAddrInet _ a -> let (b1, _, _, _) = hostAddressToTuple a in b1 == 127
+  SockAddrInet6 _ _ a _ -> hostAddress6ToTuple a == (0, 0, 0, 0, 0, 0, 0, 1)
+  _ -> False
+
 -- * Requests
 
 data Call = Call
@@ -154,20 +162,31 @@ instance FromJSON Call where
       <*> o .:? "body" .!= ""
       <*> o .:? "retry" .!= False
 
--- | The request and the site it goes to, or why it may not.
+{- | The request and the site it goes to, or why it may not. Plain HTTP is
+only for a home site that is named as this machine.
+-}
 checkUrl :: [Site] -> Text -> Either Text (Request, Site)
 checkUrl sites url
   | T.any (\c -> c <= ' ' || c > '~' || c == '\\') url = Left "the address has characters that must be percent-encoded"
-  | T.toLower (T.take 8 url) /= "https://" = Left "only https addresses are allowed"
-  | T.any (== '@') (T.takeWhile (`notElem` ("/?#" :: String)) (T.drop 8 url)) = Left "no user names in addresses"
-  | otherwise = case parseRequest (T.unpack url) of
-      Just request
-        | secure request ->
+  | otherwise = case T.stripPrefix "https://" lower <|> T.stripPrefix "http://" lower of
+      Nothing -> Left httpsOnly
+      Just rest
+        | T.any (== '@') (T.takeWhile (`notElem` ("/?#" :: String)) rest) -> Left "no user names in addresses"
+        | Just request <- parseRequest (T.unpack url) ->
             let name = T.toLower (decodeUtf8Lenient (B8.pack (strippedHostName (B8.unpack (host request)))))
-             in case find (\s -> siteHost s == name && sitePort s == port request) sites of
-                  Just site -> Right (request, site)
-                  Nothing -> Left (T.take 100 name <> ":" <> T.pack (show (port request)) <> " is not one of this plugin's sites")
-      _ -> Left "not an address"
+                found = find (\s -> siteHost s == name && sitePort s == port request) sites
+                local = name `elem` ["127.0.0.1", "::1", "localhost"] && all siteHome found
+             in if not (secure request || local)
+                  then Left httpsOnly
+                  else case found of
+                    Just site -> Right (request, site)
+                    Nothing -> Left (T.take 100 name <> ":" <> T.pack (show (port request)) <> " is not one of this plugin's sites")
+        | otherwise -> Left "not an address"
+  where
+    lower = T.toLower url
+
+httpsOnly :: Text
+httpsOnly = "only https addresses are allowed"
 
 {- | What follows a response: 'Nothing' when it is the answer, else the next
 request, or why it may not be made. Another origin gets none of the plugin's
@@ -181,8 +200,11 @@ redirect sites call status location
         from <- parseURIReference (T.unpack (callUrl call))
         given <- parseURIReference (T.unpack to)
         pure (T.pack (uriToString id (given `relativeTo` from){uriFragment = ""} ""))
-      (_, next) <- either (Left . ("redirect refused: " <>)) Right (checkUrl sites url)
-      (_, now) <- checkUrl sites (callUrl call)
+      let refused = Left . ("redirect refused: " <>)
+      (onward, next) <- either refused Right (checkUrl sites url)
+      (here, now) <- checkUrl sites (callUrl call)
+      -- A server reached over HTTPS cannot send the plugin to plain HTTP.
+      if secure here && not (secure onward) then refused httpsOnly else Right ()
       let toGet = status == 303 && callMethod call /= "HEAD" || status `elem` [301, 302] && callMethod call == "POST"
           harmless (k, _) = T.toLower k `elem` ["accept", "accept-language", "content-type", "user-agent"]
           kept
@@ -217,6 +239,7 @@ limits = Limits 10000000 600000000 (256 * 1024 * 1024) (256 * 1024 * 1024) 5 30
 data Net = Net
   { resolve :: String -> Int -> IO [SockAddr]
   , dial :: String -> SockAddr -> IO Connection -- ^ TLS to this address, certified for this name
+  , dialPlain :: SockAddr -> IO Connection -- ^ no TLS: only ever given a loopback address
   }
 
 newNet :: IO Net
@@ -227,9 +250,12 @@ newNet = do
         -- getAddrInfo cannot be interrupted, so the time limit waits beside it.
         _ <- forkIO . (try @SomeException (getAddrInfo (Just defaultHints{addrSocketType = Stream}) (Just name) (Just (show p))) >>=) $ putMVar box
         takeMVar box >>= either throwIO (pure . map addrAddress)
-      connectTo name address =
+      connected address use =
         bracketOnError (socket (family address) Stream defaultProtocol) close $ \s -> do
           connect s address
+          use s
+      connectTo name address =
+        connected address $ \s -> do
           c <- NC.connectFromSocket context s (NC.ConnectionParams name 443 (Just def) Nothing)
           makeConnection
             (NC.connectionGetChunk c)
@@ -238,7 +264,7 @@ newNet = do
       family = \case
         SockAddrInet6{} -> AF_INET6
         _ -> AF_INET
-  pure (Net lookUp connectTo)
+  pure (Net lookUp connectTo (\address -> connected address (`socketConnection` 8192)))
 
 newtype Refused = Refused Text
   deriving stock (Show)
@@ -250,23 +276,25 @@ checked is the one connected to, so a second lookup cannot change the answer.
 
 ponytail: addresses are tried one after another, not raced.
 -}
-reachSite :: Net -> Site -> String -> Int -> IO Connection
-reachSite net site name p = do
+reachSite :: Net -> Bool -> Site -> String -> Int -> IO Connection
+reachSite net plain site name p = do
   found <- resolve net name p
-  let permitted a = case reach a of
-        Internet -> True
-        Home -> siteHome site
-        Never -> False
+  let permitted a
+        | plain = loopback a
+        | otherwise = case reach a of
+            Internet -> True
+            Home -> siteHome site
+            Never -> False
       attempt [] = throwIO (Refused ("could not connect to " <> siteHost site))
       attempt (a : more) =
-        try (dial net name a) >>= \case
+        try (if plain then dialPlain net a else dial net name a) >>= \case
           Right c -> pure c
           Left e
             | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
             | null more -> throwIO e
             | otherwise -> attempt more
   case filter permitted found of
-    [] | not (null found) -> throwIO (Refused (siteHost site <> " is at a local or reserved address"))
+    [] | not (null found) -> throwIO (Refused (siteHost site <> if plain then " does not lead to this machine" else " is at a local or reserved address"))
     usable -> attempt usable
 
 tooLong :: Text
@@ -275,10 +303,12 @@ tooLong = "the request took too long"
 -- | One request, no redirects followed.
 once_ :: Net -> Limits -> Request -> Site -> IO (Int, [(Text, Text)], B.ByteString)
 once_ net bounds request site = do
+  let to plain = pure $ \_ name p -> reachSite net plain site (strippedHostName name) p
   manager <-
     newManager . managerSetProxy noProxy $
       defaultManagerSettings
-        { managerTlsConnection = pure $ \_ name p -> reachSite net site (strippedHostName name) p
+        { managerTlsConnection = to False
+        , managerRawConnection = to True
         , managerIdleConnectionCount = 0
         }
   -- Sending is part of the wait for a response: allow for 1 MiB a second.

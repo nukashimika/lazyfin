@@ -47,8 +47,11 @@ import System.Posix.Process (exitImmediately, getProcessID)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Process hiding (runCommand)
 import System.Timeout (timeout)
+import Text.Read (readMaybe)
 
 import Core.Types
+import Playback.Clip
+import Plugin.Files
 import Plugin.Socket
 import Plugin.Web
 import UI.Browse (browseUpTo)
@@ -78,6 +81,7 @@ data Host = Host
   , current :: IORef (Maybe Player)
   , prepared :: IORef (Maybe (Text, [Pair])) -- ^ what was last asked for, by its URL
   , playback :: IORef (Maybe [Pair]) -- ^ what is playing, as of now
+  , cuttable :: IORef (Maybe (PlayRequest, Double, Maybe Track)) -- ^ its source, position and audio track
   , queued :: IORef ([Item], Int) -- ^ the queue, as the interface last had it
   , signedIn :: IORef (Maybe (Backend, Incoming -> IO ())) -- ^ the library, and the way to the interface
   , notices :: IORef (Either [Text] (Text -> IO ())) -- ^ waiting until someone shows them
@@ -110,7 +114,7 @@ loadPlugins program args dir = do
   host <-
     Host dir net open (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
-      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty) <*> newIORef []
+      <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty) <*> newIORef []
   scan host >>= writeIORef (loaded host)
   pure host
 
@@ -598,10 +602,26 @@ answer host plugin = \case
     | Just key <- T.stripPrefix "secret:" other -> secret host plugin key
     | Just request <- T.stripPrefix "web:" other -> webFor host plugin request
     | Just request <- T.stripPrefix "socket:" other -> socketFor host plugin request
+    | verb : times <- T.splitOn ":" other, verb `elem` ["clip", "screenshot"] -> cut host verb times
     | otherwise ->
         readIORef (signedIn host) >>= \case
           Nothing -> pure $ object ["failure" .= ("not signed in" :: Text)]
           Just (backend, emit) -> either (\why -> object ["failure" .= why]) (\v -> object ["reply" .= v]) <$> libraryCall backend emit other
+
+-- | Sound or a picture from what is playing, as base64: the bytes, never where they are from.
+cut :: Host -> Text -> [Text] -> IO Value
+cut host verb times =
+  readIORef (cuttable host) >>= \case
+    Nothing -> failure "nothing is playing"
+    Just (request, at, audio) -> case (verb, mapM (readMaybe . T.unpack) times) of
+      ("clip", Just [from, to]) -> clipAudio request audio from to >>= reply
+      ("screenshot", Just []) -> grabFrame request at >>= reply
+      ("screenshot", Just [wanted]) -> grabFrame request wanted >>= reply
+      _ -> failure "a time is a number of seconds"
+  where
+    reply = either failure (\bytes -> pure (object ["reply" .= decodeUtf8Lenient (Base64.encode bytes)]))
+    failure :: Text -> IO Value
+    failure why = pure (object ["failure" .= why])
 
 {- | A question about the library: its name, and after a colon what it is about.
 Nothing here carries an address or the token.
@@ -742,6 +762,7 @@ hookPlayer host begin request emit = do
       watched event = do
         case event of
           Status s -> do
+            writeIORef (cuttable host) (Just (request, statusPosition s, listToMaybe [t | t <- statusTracks s, trackKind t == AudioTrack, trackSelected t]))
             (_, wasPaused, told) <- readIORef seen
             let at = statusPosition s
                 paused = statusPaused s
@@ -757,6 +778,7 @@ hookPlayer host begin request emit = do
             (at, _, _) <- readIORef seen
             writeIORef (current host) Nothing
             writeIORef (playback host) Nothing
+            writeIORef (cuttable host) Nothing
             send "end" ["position" .= at, "reason" .= word reason]
           AudioMissing _ -> pure ()
           SubtitleShown line -> do
@@ -788,6 +810,7 @@ hookPlayer host begin request emit = do
         , "chapters" .= [object ["name" .= chapterName c, "start" .= chapterStart c] | c <- playChapters request]
         ]
   writeIORef (playback host) (Just (item ++ ["position" .= playStart request]))
+  writeIORef (cuttable host) (Just (request, playStart request, Nothing))
   player <- begin request watched
   writeIORef (current host) (Just player)
   send "start" ["position" .= playStart request, "audio_only" .= playAudioOnly request]
@@ -853,7 +876,9 @@ pluginProcess file = do
   loaded <- guarded $ do
     setUp stored ask moving
     run prelude "api"
-    Lua.liftIO (B.readFile file) >>= \code -> run code (encodeUtf8 (T.pack (takeBaseName file)))
+    code <- Lua.liftIO (B.readFile file)
+    addFiles file code moving
+    run code (encodeUtf8 (T.pack (takeBaseName file)))
   when loaded serveEvents
   where
     dispatch :: Object -> L ()
@@ -1132,6 +1157,8 @@ prelude =
   \  }\n\
   \end\n\
   \function lazyfin.player.state() return ask('state') end\n\
+  \function lazyfin.player.clip(start, stop) return ask('clip:' .. tostring(start) .. ':' .. tostring(stop)) end\n\
+  \function lazyfin.player.screenshot(at) return ask(at and 'screenshot:' .. tostring(at) or 'screenshot') end\n\
   \local function about(verb) return function(x) return ask(verb .. ':' .. tostring(x)) end end\n\
   \local function plain(verb) return function() return ask(verb) end end\n\
   \local function flag(yes, no) return function(id, on) return ask((on and yes or no) .. ':' .. tostring(id)) end end\n\

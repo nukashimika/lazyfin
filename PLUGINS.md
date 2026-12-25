@@ -27,7 +27,7 @@ See [example plugins](../examples/plugins/) for complete implementations of a sl
 
 Each plugin runs in a separate process with its own Lua environment. Callbacks within a plugin run sequentially; a blocking request delays subsequent events for that plugin.
 
-The Lua base, `string`, `table` and `math` libraries are available. Direct filesystem, process and network access is unavailable, as are `require`, `load` and `print`. Use the storage, web and socket APIs instead.
+The Lua base, `string`, `table` and `math` libraries are available. Direct process and network access is unavailable, as are `io`, `os`, `require`, `load` and `print`. Use the storage, web and socket APIs instead; files are limited to [those the plugin names](#files).
 
 An unhandled error or an event handler exceeding its execution deadline disables the plugin until it is reloaded or Lazyfin restarts. The normal deadline is two seconds; web requests and large transfers receive additional time. On shutdown, Lazyfin waits up to two seconds for plugins to finish. Notifications are not displayed during shutdown.
 
@@ -83,6 +83,8 @@ Playback events include `title` and, for recognised library items, the identifyi
 | `subtitle(id)` | Selects a subtitle track; `nil` disables subtitles |
 | `chapter_by(n)` | Moves by `n` chapters; negative values move backwards |
 | `add_subtitle(text, title, language)` | Adds SRT, ASS or WebVTT subtitle contents; native player only |
+| `clip(start, stop)` | Base64 MP3 of the selected audio track between two times, at most 60 seconds; `nil, message` on failure |
+| `screenshot(at)` | Base64 JPEG, without subtitles, at `at` seconds or the current position; `nil, message` on failure |
 | `next()` | Requests the next queue item |
 | `previous()` | Requests the previous queue item |
 
@@ -260,14 +262,17 @@ Callbacks take no arguments. Timers run through the plugin's event loop and may 
 
 ## Web requests
 
-Declare permitted HTTPS destinations in comments at the top of the plugin file:
+Declare permitted destinations in comments at the top of the plugin file:
 
 ```lua
 -- site: api.example.com
 -- home site: nas.local:8443
+-- home site: 127.0.0.1:8765
 ```
 
 Hostnames must match exactly; wildcards are not supported. The default port is 443. Local and reserved addresses require `home site`; a device with a public address is not classified as local.
+
+Requests use HTTPS, except that `http://` is allowed for a `home site` named `127.0.0.1`, `[::1]` or `localhost`. Give its port in the site line as the URL has it: plain HTTP's default is 80, a site's is 443. HTTPS never redirects to plain HTTP.
 
 `lazyfin.web(request)` accepts a table with `url` and optional `method`, `headers`, `body` and `retry` fields. Supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. The response contains `status` (number), `headers` (lowercase names) and `body` (text). HTTP error statuses are returned normally; transport or policy failures return `nil, message`. Invalid UTF-8 in response bodies is replaced.
 
@@ -340,6 +345,28 @@ socket.close()
 ```
 
 **Security:** Socket access grants the capabilities of the service listening on that socket. Access to services such as Docker or D-Bus can allow arbitrary code execution under the user's account or beyond it. Only install plugins you trust with their declared destinations. Plugins do not receive the Jellyfin access token.
+
+## Files
+
+Declare each file or folder in a comment at the top of the plugin:
+
+```lua
+-- read: ~/Videos
+-- write: ~/Documents/words.tsv
+```
+
+A path is absolute or starts with `~/`, and a folder covers everything in it. `write` also allows reading. Symlinks and `..` are resolved before the check. Lazyfin's configuration folder (the session token and the plugins), the plugin secrets and `/proc` are always refused.
+
+| Function | Description |
+|---|---|
+| `lazyfin.files.list(dir)` | Sorted names |
+| `lazyfin.files.size(path)` | Size in bytes |
+| `lazyfin.files.read(path, offset, length)` | Bytes from a zero-based offset; both optional. At most 64 MiB a call |
+| `lazyfin.files.write(path, data)` | Replaces the file's contents and returns `true`; does not create folders |
+
+Failures return `nil, message`.
+
+**Security:** write access to a shell start-up file or autostart folder lets a plugin run programs under your account, which defeats the refusals above.
 
 ## Subtitle filters
 

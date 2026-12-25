@@ -267,6 +267,17 @@ data PlayRequest = PlayRequest
   , playSpeed :: Double
   , playAudioOnly :: Bool -- ^ music: no video window
   , playAudioDelay :: Double -- ^ 'prefAudioDelay'
+  , playOriginal :: Maybe Original
+    -- ^ what 'playUrl' was converted from. Nothing for 'DirectPlay', where
+    -- 'playUrl' is that itself, and for live streams, which have none.
+  }
+  deriving stock (Eq, Show)
+
+-- | The server's file behind a converted stream, for cutting clips from.
+data Original = Original
+  { originalUrl :: Text
+  , originalAudio :: Maybe Int -- ^ the track being heard, counted among the file's audio tracks from 1
+  , originalLanguage :: Maybe Text -- ^ of the track being heard
   }
   deriving stock (Eq, Show)
 

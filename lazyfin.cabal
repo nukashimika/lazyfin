@@ -46,6 +46,7 @@ library
   build-depends:  sdl3, hslua-core >=2.3 && <2.4, case-insensitive, crypton-connection, data-default, network-uri
   exposed-modules:
     Plugin
+    Plugin.Files
     Plugin.Socket
     Plugin.Web
     Core.Queue
@@ -58,6 +59,7 @@ library
     Jellyfin.Remote
     Jellyfin.Wire
     Playback.Audio
+    Playback.Clip
     Playback.Mpv
     Playback.Native
     Playback.Protocol
@@ -81,6 +83,7 @@ library
     UI.Theme
   c-sources:
     cbits/audio.c
+    cbits/clip.c
     cbits/clock.c
     cbits/engine.c
     cbits/net.c

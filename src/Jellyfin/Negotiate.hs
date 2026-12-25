@@ -20,6 +20,7 @@ import Data.List (elemIndex, find, sortOn)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Text.Read (readMaybe)
 import Jellyfin.Wire (secondsToTicks)
 
 -- | Both players decode through FFmpeg, so only the bitrate cap forces a transcode.
@@ -161,6 +162,9 @@ data Plan = Plan
     -- ^ Server-relative transcoding URL; 'Nothing': build the static stream.
   , planSubtitles :: [ExternalSubtitle] -- ^ URLs still server-relative
   , planAudioTrack :: Maybe Int
+  , planOriginalAudio :: (Maybe Int, Maybe Text)
+    -- ^ The audio asked for, as the file has it: which of its own audio
+    -- tracks (from 1), and the language.
   , planSubtitleTrack :: Maybe Int
   , planStreams :: [Track] -> (Maybe Int, Maybe Int)
     -- ^ mpv's tracks to (audio, subtitle) stream indexes; subtitle -1 is off.
@@ -190,6 +194,9 @@ plan (wantAudio, wantSubtitle) info = do
       audios = if direct then embedded "Audio" else []
       subtitles = (if direct then embedded "Subtitle" else []) <> map fst served
       audio = wantAudio <|> sourceDefaultAudio source
+      -- A transcoding URL says which track the server is really converting.
+      heard = (sourceTranscodingUrl source >>= lookup "AudioStreamIndex" . urlParams >>= readIndex) <|> audio
+      readIndex = readMaybe . T.unpack
       mpvId i ids = (+ 1) <$> elemIndex i ids
       at ids n = if n >= 1 then lookup n (zip [1 ..] ids) else Nothing
       selected k tracks = trackId <$> find (\t -> trackKind t == k && trackSelected t) tracks
@@ -203,6 +210,10 @@ plan (wantAudio, wantSubtitle) info = do
       , planSubtitles = map snd served
       -- mpv picks by the file's flags, so the server's choice has to be said.
       , planAudioTrack = audio >>= (`mpvId` audios)
+      , planOriginalAudio =
+          ( heard >>= (`mpvId` embedded "Audio")
+          , heard >>= \i -> find ((== i) . index) streams >>= language
+          )
       , planSubtitleTrack = case wantSubtitle of
           Just (-1) -> Just 0
           Just i -> mpvId i subtitles <|> if direct then Nothing else Just 0
@@ -237,11 +248,17 @@ remux url =
   where
     reasons =
       [ r
-      | part <- T.splitOn "&" (T.drop 1 (T.dropWhile (/= '?') url))
-      , Just value <- [T.stripPrefix "TranscodeReasons=" part]
+      | ("TranscodeReasons", value) <- urlParams url
       , r <- T.splitOn "," (T.replace "%2C" "," value)
       , not (T.null r)
       ]
+
+urlParams :: Text -> [(Text, Text)]
+urlParams url =
+  [ (name, T.drop 1 value)
+  | part <- T.splitOn "&" (T.drop 1 (T.dropWhile (/= '?') url))
+  , let (name, value) = T.breakOn "=" part
+  ]
 
 -- | PlaybackStartInfo, PlaybackProgressInfo or PlaybackStopInfo.
 reportBody :: Text -> Plan -> ReportState -> PlayerStatus -> Value

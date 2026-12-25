@@ -281,8 +281,9 @@ jellyfinBackend dir = do
         let ident = unId (itemId wanted)
             base = sessionServer s
             audio = itemKind wanted == Song
+            file = base <> (if audio then "/Audio/" else "/Videos/") <> ident <> "/stream"
             static =
-              base <> (if audio then "/Audio/" else "/Videos/") <> ident <> "/stream"
+              file
                 <> query
                   ( [("static", "true"), ("mediaSourceId", planSource p), ("playSessionId", planSession p), ("deviceId", device)]
                       <> [("liveStreamId", l) | Just l <- [planLiveStream p]]
@@ -306,6 +307,14 @@ jellyfinBackend dir = do
                 , playSpeed = if itemKind wanted == Channel then 1 else prefSpeed prefs
                 , playAudioOnly = audio
                 , playAudioDelay = prefAudioDelay prefs
+                , playOriginal =
+                    if planMethod p == DirectPlay || isJust (planLiveStream p) || itemKind wanted == Channel
+                      then Nothing
+                      else
+                        -- No play session or device: the server must not take this for the
+                        -- player and disturb the conversion it is running for it.
+                        Just . uncurry (Original (file <> query [("static", "true"), ("mediaSourceId", planSource p)])) $
+                          planOriginalAudio p
                 }
             reporter state status = do
               -- ReportFailed is a Stopped with @Failed@: the server leaves the
