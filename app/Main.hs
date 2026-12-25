@@ -17,7 +17,6 @@ import Jellyfin.Mock (mockBackend)
 import Playback.Mock (startMock)
 import Playback.Mpv
 import Playback.Native
-import Playback.Window (windowed)
 import Plugin
 import qualified Terminal.Graphics as Graphics
 import UI.App (runUI)
@@ -32,9 +31,9 @@ main =
 interface :: [String] -> IO ()
 interface args = do
   let demo = "--demo" `elem` args
-      window = "--window" `elem` args
-  if all (`elem` ["--demo", "--window"]) args then pure () else die "usage: lazyfin [--demo] [--window]"
+  if all (== "--demo") args then pure () else die "usage: lazyfin [--demo]"
   screen <- Graphics.detect >>= traverse Graphics.newScreen
+  display <- any isJust <$> traverse lookupEnv ["DISPLAY", "WAYLAND_DISPLAY"]
   extra <- maybe [] words <$> lookupEnv "LAZYFIN_MPV_ARGS"
   -- mpv stays as the way back until it is removed (N50).
   native <- (/= Just "mpv") <$> lookupEnv "LAZYFIN_ENGINE"
@@ -42,9 +41,8 @@ interface args = do
   silent <- (== Just "null") <$> lookupEnv "LAZYFIN_AUDIO" -- tests: no sound server
   self <- getExecutablePath
   plugins <- loadPlugins self ["--plugin-host"] . (</> "plugins") =<< defaultConfigDir
-  let inside = if window then Nothing else screen
-      sink s = VideoOut (Graphics.videoArgs s) (Graphics.showFrame s) (Graphics.endVideo s)
-      mpv = startMpvWith defaultMpvConfig{extraArgs = extra, videoOut = sink <$> inside}
+  let sink s = VideoOut (Graphics.videoArgs s) (Graphics.showFrame s) (Graphics.endVideo s)
+      mpv = startMpvWith defaultMpvConfig{extraArgs = extra, videoOut = sink <$> screen}
       pictures s =
         Sink
           (Graphics.videoBox s)
@@ -53,15 +51,14 @@ interface args = do
       own output = startNativeWith defaultNativeConfig{sink = output, hardwareDecode = hardware, nullAudio = silent, lineFilter = subtitleFilter plugins}
       engine request
         | not native = mpv request
-        -- Music needs no window, and has no picture anywhere else either.
-        | window && not (playAudioOnly request) = windowed (own . Just) request
-        | otherwise = own (pictures <$> inside) request
-      -- Never open a window unasked: without graphics only sound plays.
+        | otherwise = own (pictures <$> screen) request
+      -- A terminal without graphics shows video in mpv's own window, which needs a desktop.
       player request
-        | window || playAudioOnly request || isJust inside = engine request
+        | playAudioOnly request || isJust screen = engine request
+        | display = mpv request
         | otherwise = refuse request
   -- While the menus are up, so the first film does not wait for the card.
-  when (native && hardware && isJust inside) . void $ forkIO prepareGpu
+  when (native && hardware && isJust screen) . void $ forkIO prepareGpu
   backend <- if demo then mockBackend else newBackend
   let extended = hookBackend plugins backend
   main' <- myThreadId
@@ -71,7 +68,7 @@ interface args = do
         already <- atomicModifyIORef' leaving (True,)
         unless already (throwTo main' (ExitFailure 143))
   forM_ [sigTERM, sigHUP] $ \signal -> installHandler signal (Catch leave) Nothing
-  runUI screen (isJust inside) extended (interfaceHooks plugins) (hookPlayer plugins (if demo && isNothing inside && not window then startMock else player))
+  runUI screen (isJust screen) extended (interfaceHooks plugins) (hookPlayer plugins (if demo && isNothing screen && not display then startMock else player))
     `finally` (closePlugins plugins >> forM_ screen Graphics.release)
   where
     refuse :: StartPlayer
@@ -79,6 +76,6 @@ interface args = do
       done <- newEmptyMVar
       void $
         forkFinally
-          (emit (Ended (Failed "No video here: use Ghostty, kitty or --window")))
+          (emit (Ended (Failed "No video here: use Ghostty, kitty or a desktop session")))
           (\_ -> putMVar done ())
       pure (Player (\_ -> pure ()) (readMVar done))

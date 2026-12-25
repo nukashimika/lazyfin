@@ -64,10 +64,6 @@ spec = describe "plugin web requests" $ do
       mapM_
         (\line -> declaredSites line `shouldSatisfy` either (const True) (const False))
         ["-- site: *.example.com", "-- site: https://a.com", "-- site: a.com/x", "-- site: a.com:0", "-- site: a.com b.com", "-- site: u@a.com"]
-    it "need approval again when the list grows or reaches home" $ do
-      unapproved [siteName api] [api] `shouldBe` []
-      unapproved [siteName api] [api, other] `shouldBe` [other]
-      unapproved [siteName api] [api{siteHome = True}] `shouldBe` [api{siteHome = True}]
 
   describe "addresses" $ do
     it "knows the internet from the home network" $ do

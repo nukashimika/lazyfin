@@ -50,22 +50,17 @@ pluginMenu env shown = do
 
 pluginChoices :: Env -> PluginInfo -> M ()
 pluginChoices env p
-  | null (pluginSecrets p) && null (pluginCommands p) && null (pluginSites p) = toggle
+  | null (pluginSecrets p) && null (pluginCommands p) = toggle
   | otherwise =
       openMenuAt 0 (clean plugin) $
         check enabled "Enabled" toggle
           : [entry (clean c) (background env (runCommand (plugins env) plugin c) (\() -> pure ())) | c <- pluginCommands p]
           <> [detail (clean key) (if set then "Set" else "") (prompted True (clean key) (\typed -> mapM_ (store key) (nonBlank typed))) | (key, set) <- pluginSecrets p]
           <> [entry ("Clear " <> clean key) (store key "") | (key, True) <- pluginSecrets p]
-          <> [check ok ("Send data to " <> clean site) approve | (site, ok) <- pluginSites p]
   where
     plugin = pluginName p
     enabled = pluginState p /= PluginOff
     toggle = background env (enablePlugin (plugins env) plugin (not enabled)) (\() -> refresh env)
-    -- The list is approved whole; once it all is, the same rows take it back.
-    approve =
-      background env (approveSites (plugins env) plugin [site | not (all snd (pluginSites p)), (site, _) <- pluginSites p]) $
-        either problem (\() -> refresh env)
     store key value =
       background env (setSecret (plugins env) plugin key (Secret (T.strip value))) $
         either problem (\() -> refresh env)

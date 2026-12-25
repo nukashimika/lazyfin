@@ -392,7 +392,6 @@ data PluginInfo = PluginInfo
   , pluginState :: PluginState
   , pluginSecrets :: [(Text, Bool)] -- ^ those it has asked for, and whether each is set
   , pluginCommands :: [Text] -- ^ what the viewer can start
-  , pluginSites :: [(Text, Bool)] -- ^ those its file names, and whether each is approved
   }
   deriving stock (Eq, Show)
 
@@ -437,7 +436,6 @@ data Plugins = Plugins
   , enablePlugin :: Text -> Bool -> IO () -- ^ remembered; may wait for the plugin to stop
   , reloadPlugins :: IO () -- ^ read the folder again; may wait likewise
   , setSecret :: Text -> Text -> Secret -> IO (Either Text ()) -- ^ plugin, name; empty forgets it
-  , approveSites :: Text -> [Text] -> IO (Either Text ()) -- ^ plugin, the sites shown; none revokes
   , itemSelected :: Maybe Account -> Item -> IO ()
   , itemOpened :: Maybe Account -> Item -> IO ()
   , runCommand :: Text -> Text -> IO () -- ^ plugin, command

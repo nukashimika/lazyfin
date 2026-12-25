@@ -20,6 +20,7 @@ import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Aeson.Types (Pair, Parser, parseEither, parseMaybe)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Char8 as B8
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAsciiLower, isAsciiUpper, isControl, isDigit, isHexDigit)
@@ -42,12 +43,13 @@ import System.Directory
 import System.Exit (ExitCode (ExitFailure))
 import System.FilePath (takeBaseName, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO
-import System.Posix.Process (exitImmediately)
+import System.Posix.Process (exitImmediately, getProcessID)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Process hiding (runCommand)
 import System.Timeout (timeout)
 
 import Core.Types
+import Plugin.Socket
 import Plugin.Web
 import UI.Browse (browseUpTo)
 import UI.Keys (builtinKey)
@@ -66,6 +68,7 @@ allowance bytes = max 0 (min bytes (2 ^ (31 :: Int))) `div` 4 -- 4 MiB a second
 data Host = Host
   { folder :: FilePath
   , web :: Net
+  , sockets :: Sockets
   , command :: (FilePath, [String]) -- ^ how to run one plugin, less its file
   , loaded :: IORef [Loaded]
   , managing :: MVar () -- ^ held while plugins are started or stopped
@@ -103,8 +106,9 @@ on. @program@ and @args@ run 'pluginProcess' on the file named after them.
 loadPlugins :: FilePath -> [String] -> FilePath -> IO Host
 loadPlugins program args dir = do
   net <- newNet
+  open <- newSockets
   host <-
-    Host dir net (program, args)
+    Host dir net open (program, args)
       <$> newIORef [] <*> newMVar () <*> newMVar () <*> newIORef [] <*> newIORef []
       <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef ([], 0) <*> newIORef Nothing <*> newIORef (Left []) <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef (pure ()) <*> newIORef [] <*> newIORef (0, Map.empty) <*> newIORef []
   scan host >>= writeIORef (loaded host)
@@ -112,6 +116,8 @@ loadPlugins program args dir = do
 
 scan :: Host -> IO [Loaded]
 scan host = do
+  -- So that there is somewhere to put a plugin. Without it there are none, which is no error.
+  _ <- try (createDirectoryIfMissing True (folder host)) :: IO (Either IOException ())
   present <- doesDirectoryExist (folder host)
   files <- if present then sort . filter ((== ".lua") . takeExtension) <$> listDirectory (folder host) else pure []
   off <- disabled host
@@ -328,15 +334,12 @@ listing host =
       Just r -> (\broken -> if broken then PluginFailed else PluginOn) <$> readIORef (failed r)
     kept <- withMVar (vault host) $ \_ -> secretsFile (name l) >>= readStore
     offered <- readIORef (commands host)
-    sites <- declaredBy host (name l)
-    agreed <- approvedSites (name l)
     pure $
       PluginInfo
         (name l)
         state
         [(Key.toText k, v /= Null) | Right o <- [kept], (k, v) <- KeyMap.toList o]
-        [c | state == PluginOn, (plugin, c, _) <- offered, plugin == name l]
-        [(siteName s, null (unapproved agreed [s])) | s <- either (const []) id sites])
+        [c | state == PluginOn, (plugin, c, _) <- offered, plugin == name l])
 
 -- | The sites a plugin's file names.
 declaredBy :: Host -> Text -> IO (Either Text [Site])
@@ -344,35 +347,27 @@ declaredBy host plugin =
   either (\(_ :: IOException) -> Left "its file cannot be read") declaredSites
     <$> try (B.readFile (folder host </> T.unpack plugin <> ".lua"))
 
--- | What the user agreed to, per plugin; out of the plugins' reach.
-approvalsFile :: IO FilePath
-approvalsFile = getXdgDirectory XdgData "lazyfin/approved.json"
+-- | The local sockets a plugin's file names.
+socketsOf :: Host -> Text -> IO [Text]
+socketsOf host plugin =
+  either (\(_ :: IOException) -> []) declaredSockets
+    <$> try (B.readFile (folder host </> T.unpack plugin <> ".lua"))
 
-approvedSites :: Text -> IO [Text]
-approvedSites plugin = do
-  kept <- approvalsFile >>= readStore
-  pure $ case KeyMap.lookup (Key.fromText plugin) <$> kept of
-    Right (Just v) | Success names <- fromJSON v -> names
-    _ -> []
+-- | A socket request, held to the sockets the plugin's file names.
+socketFor :: Host -> Text -> Text -> IO Value
+socketFor host plugin question = do
+  named <- socketsOf host plugin
+  got <- socketQuestion (sockets host) plugin named question
+  pure $ either (\why -> object ["failure" .= why]) (\v -> object ["reply" .= v]) got
 
-storeApproval :: Host -> Text -> [Text] -> IO (Either Text ())
-storeApproval host plugin names = withMVar (vault host) $ \_ -> do
-  path <- approvalsFile
-  readStore path >>= \case
-    Left why -> pure (Left why)
-    Right kept -> writeSecrets path (KeyMap.insert (Key.fromText plugin) (toJSON names) kept)
-
--- | A web request, for a plugin whose whole list of sites is approved.
+-- | A web request, held to the sites the plugin's file names.
 webFor :: Host -> Text -> Text -> IO Value
 webFor host plugin question = do
   sites <- declaredBy host plugin
-  agreed <- approvedSites plugin
   got <- case sites of
     Left why -> pure (Left why)
     Right [] -> pure (Left "this plugin names no sites")
-    Right named
-      | null (unapproved agreed named) -> webQuestion (web host) named question
-      | otherwise -> pure (Left "its sites are not approved in Settings")
+    Right named -> webQuestion (web host) named question
   pure $ either (\why -> object ["failure" .= why]) (\v -> object ["reply" .= v]) got
 
 -- | One file per plugin, apart from what the plugin itself may read and write.
@@ -428,7 +423,6 @@ interfaceHooks host =
     , pickedText = \(plugin, number) from to text ->
         tellPlugin host plugin "picked" ["id" .= number, "first" .= (from + 1), "last" .= (to + 1), "text" .= text]
     , setSecret = storeSecret host
-    , approveSites = storeApproval host
     , itemSelected = browsed "select"
     , itemOpened = browsed "open"
     , runCommand = \plugin c -> tellPlugin host plugin "command" ["name" .= c]
@@ -447,7 +441,7 @@ kill child = getPid child >>= mapM_ (\pid -> void (try (signalProcess sigKILL pi
 -- | One plugin's life: start it, hand it events one at a time, drop it when it fails.
 serve :: Host -> Text -> FilePath -> [String] -> IORef Bool -> Chan (Maybe Value) -> IO ()
 serve host plugin program args broken inbox =
-  try live >>= \case
+  try (live `finally` closeSockets (sockets host) (== plugin)) >>= \case
     Left (e :: IOException) -> off (T.pack (show e))
     Right () -> pure ()
   where
@@ -580,6 +574,7 @@ answer host plugin = \case
   other
     | Just key <- T.stripPrefix "secret:" other -> secret host plugin key
     | Just request <- T.stripPrefix "web:" other -> webFor host plugin request
+    | Just request <- T.stripPrefix "socket:" other -> socketFor host plugin request
     | otherwise ->
         readIORef (signedIn host) >>= \case
           Nothing -> pure $ object ["failure" .= ("not signed in" :: Text)]
@@ -941,6 +936,7 @@ call n = Lua.pcall n 0 Nothing >>= \status -> unless (status == Lua.OK) Lua.thro
 setUp :: FilePath -> (Text -> IO (Either Text Value)) -> (Int -> IO ()) -> L ()
 setUp stored ask moving = do
   Lua.openbase
+  Lua.liftIO getProcessID >>= \pid -> Lua.pushinteger (fromIntegral pid) >> Lua.setglobal "__pid"
   -- These only push their table: naming it is up to us.
   for_ [("string", Lua.openstring), ("table", Lua.opentable), ("math", Lua.openmath)] $ \(n, open) -> open >> Lua.setglobal n
   -- openbase leaves these; print would break the line protocol.
@@ -1012,6 +1008,26 @@ setUp stored ask moving = do
       (Nothing, _) -> failure "the key must be a string"
       (_, Left why) -> failure why
       (Just k, Right v) -> Lua.liftIO (writeStore stored (decodeUtf8Lenient k) v) >>= either failure (success . Bool . const True)
+  -- Operation, socket name, then bytes to send or how many to read.
+  function "__socket" $ do
+    Lua.settop 3
+    op <- Lua.tostring 1
+    name <- Lua.tostring 2
+    third <- Lua.ltype 3
+    bytes <- if third == Lua.TypeString then Lua.tostring 3 else pure Nothing
+    count <- if third == Lua.TypeNumber then Lua.tointeger 3 else pure Nothing
+    case (op, name) of
+      (Just o, Just n) -> do
+        let request =
+              object $
+                ["op" .= decodeUtf8Lenient o, "name" .= decodeUtf8Lenient n]
+                  ++ ["data" .= decodeUtf8Lenient (Base64.encode b) | Just b <- [bytes]]
+                  ++ ["count" .= (fromIntegral c :: Int) | Just c <- [count]]
+        Lua.liftIO (ask ("socket:" <> decodeUtf8Lenient (BL.toStrict (encode request)))) >>= \case
+          Right (String got) | Right raw <- Base64.decode (encodeUtf8 got) -> 1 <$ Lua.pushstring raw
+          Right _ -> failure "no answer"
+          Left why -> failure why
+      _ -> failure "a socket takes a name"
   function "__ask" $
     Lua.tostring 1 >>= \question ->
       Lua.liftIO (ask (maybe "" decodeUtf8Lenient question)) >>= either failure success
@@ -1050,6 +1066,7 @@ prelude =
   \end\n\
   \lazyfin = {\n\
   \  api = 0,\n\
+  \  pid = __pid,\n\
   \  notify = __notify,\n\
   \  now = __now,\n\
   \  player = { pause = __pause, seek = __seek, seek_by = __seek_by, stop = __stop, speed = __speed,\n\
@@ -1067,6 +1084,16 @@ prelude =
   \  end,\n\
   \}\n\
   \local ask = __ask\n\
+  \local sock = __socket\n\
+  \function lazyfin.socket(name)\n\
+  \  local ok, why = sock('open', name)\n\
+  \  if not ok then return nil, why end\n\
+  \  return {\n\
+  \    send = function(bytes) local ok, why = sock('send', name, bytes) return ok and true, why end,\n\
+  \    receive = function(count) return sock('receive', name, count) end,\n\
+  \    close = function() sock('close', name) end,\n\
+  \  }\n\
+  \end\n\
   \function lazyfin.player.state() return ask('state') end\n\
   \local function about(verb) return function(x) return ask(verb .. ':' .. tostring(x)) end end\n\
   \local function plain(verb) return function() return ask(verb) end end\n\
@@ -1194,5 +1221,6 @@ prelude =
   \end\n\
   \__notify, __pause, __seek, __seek_by, __stop, __now, __ask = nil\n\
   \__speed, __volume, __toggle_mute, __chapter_by, __audio, __subtitle, __add_subtitle, __encode, __decode = nil\n\
-  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme, __moving, __filter, __filtered, __overlay, __item_command = nil\n"
+  \__timer, __store_get, __store_set, __store_all, __ui, __register, __theme, __moving, __filter, __filtered, __overlay, __item_command = nil\n\
+  \__socket, __pid = nil\n"
   <> webPrelude

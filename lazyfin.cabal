@@ -62,6 +62,7 @@ library
   build-depends:  sdl3, hslua-core >=2.3 && <2.4, case-insensitive, crypton-connection, data-default, network-uri
   exposed-modules:
     Plugin
+    Plugin.Socket
     Plugin.Web
     Core.Queue
     Core.Session
@@ -79,7 +80,6 @@ library
     Playback.Native
     Playback.Protocol
     Playback.SDL
-    Playback.Window
     Terminal.Graphics
     UI.App
     UI.Base

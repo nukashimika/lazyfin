@@ -4,7 +4,7 @@ Keyboard-first Jellyfin client for the terminal. Haskell, Brick and its own FFmp
 
 ## Run
 
-Needs Ghostty or kitty for video in the terminal (or `--window`), and:
+Needs Ghostty or kitty for video in the terminal (elsewhere it needs mpv), and:
 
 | To | Install |
 |---|---|
@@ -20,7 +20,6 @@ with the `kitty` video output in the terminal. `LAZYFIN_HWDEC=no` turns off hard
 
     cabal run lazyfin               # your server
     cabal run lazyfin -- --demo     # no server; test clips go in ~/.cache/lazyfin (9 MB)
-    cabal run lazyfin -- --window   # play video in a window of its own instead
 
 To keep Cabal's store and index inside the project, export `CABAL_DIR="$PWD/.cabal-home"` first.
 
@@ -36,17 +35,16 @@ Video plays inside the terminal. `Space` pauses, `←` `→` seek, `↑` `↓` s
 `Esc` returns to the library while playback continues.
 `v` on Now Playing goes back to the video.
 
-In a terminal without the Kitty graphics protocol only music plays, unless you pass `--window`.
+In a terminal without the Kitty graphics protocol, video opens in mpv's own window, with mpv's keys; with no desktop
+session (a console, plain SSH) only music plays.
 Posters are real images in Ghostty and kitty, block characters in other terminals with 256 or true colour,
 and left out with the Mono theme, ASCII only or `NO_COLOR`.
 
 `O` picks words from a plugin's overlay: `Tab` moves, `v` starts a range, `Enter` hands them to the plugin, `Esc` ends.
 
-In the `--window` window, `Space` pauses, `←` `→` seek, `↑` `↓` set volume, `f` toggles full screen and `q` stops.
-
 ## mpv settings
 
-These apply with `LAZYFIN_ENGINE=mpv`. Lazyfin does **not** read your `mpv.conf`, scripts (including system ones such as `mpv-mpris`) or key bindings: a control socket, script or log file named there
+These apply with `LAZYFIN_ENGINE=mpv`, and in terminals without Kitty graphics. Lazyfin does **not** read your `mpv.conf`, scripts (including system ones such as `mpv-mpris`) or key bindings: a control socket, script or log file named there
 could hand your Jellyfin token to other programs or to the network. To pass a setting, use
 `LAZYFIN_MPV_ARGS` (split on spaces), for example `LAZYFIN_MPV_ARGS="--hwdec=auto-safe --audio-device=..."`.
 Don't pass `--include` with your whole `mpv.conf`; that brings the problem back.
@@ -83,7 +81,7 @@ does; after a plain `cabal build`, delete `build/cbits` and the generated `build
 |---|---|
 | `src/Core/` | Shared types (`Backend`, `Player`) and report glue (`Session`) |
 | `src/Jellyfin/` | HTTP client, config, mock |
-| `src/Playback/` | Native engine binding, sound output, `--window`, mpv over JSON IPC, mock |
+| `src/Playback/` | Native engine binding, sound output, mpv over JSON IPC, mock |
 | `cbits/` | Native engine in C ([architecture](ARCHITECTURE.md)) |
 | `vendor/sdl3-hs/` | SDL3 binding, [patched](vendor/sdl3-hs/PATCHES.md) |
 | `src/Terminal/` | Kitty graphics: detection, video frames, images, sharing output with Vty |
@@ -103,7 +101,6 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 - While transcoding, changing audio or subtitles restarts playback at the same position.
 - A subtitle file that fails to load stays in the list and shows nothing; with mpv it shifts the numbering of the later ones.
 - Automated video checks run in Ghostty 1.4 on a virtual X display. kitty and SSH are untried. tmux is not supported.
-- `--window` has been checked on a virtual display only; Wayland, HiDPI and styled or bitmap subtitles in it are untried.
 - The native engine scales and tone-maps on the GPU, or on the CPU without one. It opens the card at the main menu and keeps compiled shaders in `~/.cache/lazyfin/shaders`. HDR10 and Dolby Vision (profile 5 and 8.1 test clips) are checked; HLG is not, and none of it has been seen on an HDR screen. Without a working GPU, HDR drops frames. Hardware decoding has only been tried on NVIDIA.
 - In the terminal, frames are at most 1280 pixels wide (480 without shared memory, as over SSH); larger windows scale them up.
 - `kill -9` or a crash sends Jellyfin no final "stopped" report.
@@ -111,7 +108,7 @@ Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
 
 ## Plugins
 
-Experimental Lua plugins: commands, themes, lists, overlays over pages and video, entries on an item's page, web requests
-and rewriting subtitle lines (text subtitles in Lazyfin's own player only). Overlays are not shown in the `--window` window.
+Experimental Lua plugins: commands, themes, lists, overlays over pages and video, entries on an item's page, web requests, local sockets (there is a Discord Rich Presence one)
+and rewriting subtitle lines (text subtitles in Lazyfin's own player only). Overlays are not shown in mpv's window.
 See [docs/PLUGINS.md](docs/PLUGINS.md). Lua and `hslua` are MIT-licensed.
 

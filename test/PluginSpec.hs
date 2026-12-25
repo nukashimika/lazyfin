@@ -1,13 +1,18 @@
 module PluginSpec (spec) where
 
 import Control.Concurrent
-import Control.Exception (bracket, finally)
-import Control.Monad (replicateM)
+import Control.Exception (IOException, bracket, finally, handle)
+import Control.Monad (forever, replicateM)
+import qualified Data.ByteString as B
 import Data.Bits ((.&.))
 import Data.List (sort)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Text.Encoding (decodeUtf8)
+import Network.Socket (Family (AF_UNIX), SockAddr (SockAddrUnix), SocketType (Stream), accept, bind, close, defaultProtocol, socket)
+import qualified Network.Socket as Net
+import Network.Socket.ByteString (recv, sendAll)
 import System.Directory
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (ExitSuccess))
@@ -456,27 +461,41 @@ spec = describe "plugins" $ do
         typed hooks "a" number "good"
         next >>= (`shouldBe` IncomingMessage "two: good")
 
-  it "keeps web requests from a plugin until its sites are approved" $
+  it "shows playback on Discord through a socket, named in its file" $ do
+    script <- readFile "examples/plugins/discord.lua"
+    bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir ->
+      withEnv "XDG_DATA_HOME" dir . withEnv "XDG_RUNTIME_DIR" dir $ do
+        writeFile (dir </> "discord.lua") script
+        frames <- newChan
+        bracket (fakeDiscord (dir </> "discord-ipc-0") frames) killThread $ \_ -> do
+          program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
+          host <- loadPlugins program ["--plugin-host"] dir
+          flip finally (closePlugins host) $ do
+            let next = timeout 5000000 (readChan frames) >>= maybe (fail "nothing came") pure
+            threadDelay 500000
+            events <- newEmptyMVar
+            _ <- hookPlayer host (\_ emit -> putMVar events emit >> pure (Player (\_ -> pure ()) (pure ()))) request (\_ -> pure ())
+            emit <- takeMVar events
+            next >>= (`shouldSatisfy` (\(op, body) -> op == 0 && "\"client_id\":\"1585529512928477204\"" `T.isInfixOf` body))
+            next >>= (`shouldSatisfy` (\(op, body) -> op == 1 && "\"details\":\"A film\"" `T.isInfixOf` body))
+            emit (status 6 True)
+            threadDelay 4500000
+            next >>= (`shouldSatisfy` (T.isInfixOf "\"state\":\"Paused\"" . snd))
+            emit (Ended Stopped)
+            next >>= (`shouldSatisfy` (not . T.isInfixOf "\"activity\"" . snd))
+
+  it "makes the plugin folder when there is none" $
     bracket (mkdtemp "/tmp/lazyfin-plugins-") removeDirectoryRecursive $ \dir -> do
-      old <- lookupEnv "XDG_DATA_HOME"
-      setEnv "XDG_DATA_HOME" dir
-      flip finally (maybe (unsetEnv "XDG_DATA_HOME") (setEnv "XDG_DATA_HOME") old) $ do
-        writeFile (dir </> "a.lua") $
-          "-- site: api.example.com\n\
-          \lazyfin.on('launch', function() lazyfin.notify(select(2, lazyfin.web({ url = 'https://api.example.com/' }))) end)\n"
-        program <- findExecutable "lazyfin" >>= maybe (fail "lazyfin is not built") pure
-        host <- loadPlugins program ["--plugin-host"] dir
-        flip finally (closePlugins host) $ do
-          said <- newChan
-          onNotice host (writeChan said)
-          timeout 5000000 (readChan said) `shouldReturn` Just "its sites are not approved in Settings"
-          let hooks = interfaceHooks host
-              sites = map pluginSites <$> listPlugins hooks
-          sites `shouldReturn` [[("api.example.com", False)]]
-          approveSites hooks "a" ["api.example.com"] `shouldReturn` Right ()
-          sites `shouldReturn` [[("api.example.com", True)]]
-          approveSites hooks "a" [] `shouldReturn` Right ()
-          sites `shouldReturn` [[("api.example.com", False)]]
+      host <- loadPlugins "unused" [] (dir </> "lazyfin/plugins")
+      closePlugins host
+      doesDirectoryExist (dir </> "lazyfin/plugins") `shouldReturn` True
+
+  it "refuses a socket the file does not name" $ do
+    let script =
+          "-- socket: discord-ipc-0\n\
+          \lazyfin.on('launch', function() lazyfin.notify(select(2, lazyfin.socket('other'))) end)\n"
+    hosting [("a.lua", script)] (\_ _ said _ -> said)
+      `shouldReturn` "this socket is not named by the plugin"
 
   it "has longer than two seconds where a large body is handled" $ do
     let script =
@@ -545,6 +564,31 @@ spec = describe "plugins" $ do
       IncomingNext -> "next"
       IncomingPrevious -> "previous"
       other -> show other
+
+withEnv :: String -> String -> IO a -> IO a
+withEnv key value act = do
+  old <- lookupEnv key
+  setEnv key value
+  act `finally` maybe (unsetEnv key) (setEnv key) old
+
+-- | Discord's side of its socket: every frame goes to the channel and is answered.
+fakeDiscord :: FilePath -> Chan (Int, Text) -> IO ThreadId
+fakeDiscord path frames = do
+  server <- socket AF_UNIX Stream defaultProtocol
+  bind server (SockAddrUnix path)
+  Net.listen server 1
+  forkIO . handle (\(_ :: IOException) -> pure ()) . (`finally` close server) $ do
+    (client, _) <- accept server
+    let exactly 0 = pure ""
+        exactly n = do
+          got <- recv client n
+          if B.null got then ioError (userError "closed") else (got <>) <$> exactly (n - B.length got)
+        word = B.foldr (\b n -> n * 256 + fromIntegral b) 0
+    forever $ do
+      header <- exactly 8
+      body <- exactly (word (B.drop 4 header))
+      writeChan frames (word (B.take 4 header), decodeUtf8 body)
+      sendAll client (B.pack [1, 0, 0, 0, 2, 0, 0, 0] <> "{}")
 
 -- | Load one of examples/plugins with its own data folder, signed in to the mock:
 -- its notices, and what else it sends the interface.

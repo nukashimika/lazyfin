@@ -1,5 +1,5 @@
-{- | The only place that initialises SDL. The window and the sound output each
-hold the part they use; SDL counts them, so they start and stop independently.
+{- | The only place that initialises SDL. SDL counts each subsystem's
+users, so they start and stop independently.
 -}
 module Playback.SDL (withSubSystem) where
 
@@ -18,7 +18,7 @@ initLock = unsafePerformIO (newMVar ())
 
 {- | Run @act@ with the subsystem up. The lock is not held while it runs. Throws
 'IOError' if SDL cannot start it, or if an init or quit elsewhere has held the
-lock for 2 s: a stuck sound server must not block the next window.
+lock for 2 s: a stuck sound server must not block the next playback.
 -}
 withSubSystem :: SDLInitFlags -> IO a -> IO a
 withSubSystem flag = bracket_ up down

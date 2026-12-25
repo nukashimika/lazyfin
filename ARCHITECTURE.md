@@ -9,7 +9,7 @@ nothing plays end to end yet.** [docs/DESIGN.md](docs/DESIGN.md) describes the m
 
 The engine is C (FFmpeg structs and threads are safer there than through hand-written bindings). Haskell
 (`Playback.Native`, a `StartPlayer`) **pulls**: C never calls into Haskell. Pictures go through the existing
-`Terminal.Graphics` kitty path; only `--window` uses a window of our own. Window and sound output are SDL3, through the
+`Terminal.Graphics` kitty path; other terminals get mpv's own window. Sound output is SDL3, through the
 Haskell `sdl3` package (`sdl3-hs`). We do not link `libpulse`.
 
 ```
@@ -168,11 +168,9 @@ in SDL is expected of the RTS but unverified; the same test must check it.
 ## SDL3
 
 `Playback.SDL` (`graphics`) is the only place that initialises SDL: `withSubSystem flag act`, a bracket around
-`sdlInitSubSystem`/`sdlQuitSubSystem` under one process-wide lock held for those two calls only, not for `act`. SDL counts references, so window and sound start
+`sdlInitSubSystem`/`sdlQuitSubSystem` under one process-wide lock held for those two calls only, not for `act`. SDL counts references, so subsystems start
 and stop independently. `sdlQuit` is never called by a user of SDL. Before the first init it sets
-`SDL_HINT_NO_SIGNAL_HANDLERS` (audio alone also starts SDL's event subsystem). Video and event calls stay on the
-window's bound thread; stream calls are thread-safe and stay on the audio thread. Observed on SDL 3.4.20 with dummy
-drivers: video initialises from a thread other than the one that first initialised audio. Not tried on a real display.
+`SDL_HINT_NO_SIGNAL_HANDLERS` (audio alone also starts SDL's event subsystem). Stream calls are thread-safe and stay on the audio thread.
 
 `sdl3-hs` is used from `vendor/`, patched (`devops`):
 
@@ -288,9 +286,7 @@ unreadable subtitle (none). A damaged packet is skipped.
 
 ## Open decisions and risks
 
-- **`--window` stays** (N36): our own SDL3 window (`Playback.Window`) as another `Sink`, with its keys
-  turned into player commands. The
-  playback interface does not change. One bound thread owns SDL.
+- **No window of our own** (replaces N36): without Kitty graphics, video goes to mpv's window, so mpv stays.
 - mpv does much silently that we must do or give up: HDR tone mapping, deinterlacing, rotation, broken timestamps.
 - A crash in C takes the whole TUI down: sanitizer runs on the fixtures.
 - VA-API decode can be tried on the render node, but smoothness on real screens cannot be judged on a virtual

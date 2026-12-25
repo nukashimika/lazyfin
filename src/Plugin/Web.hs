@@ -1,14 +1,13 @@
 {- | Web requests made on a plugin's behalf; see docs/PLUGINS.md.
 
-The plugin names its sites in its file, the user approves them, and every
-request and redirect is held to that list. Nothing is added to a request but
+The plugin names its sites in its file, and every request and redirect
+is held to that list. Nothing is added to a request but
 what the plugin gave: no token, no cookies, no proxy.
 -}
 module Plugin.Web
   ( Site (..)
   , declaredSites
   , siteName
-  , unapproved
   , Reach (..)
   , reach
   , Call (..)
@@ -91,12 +90,6 @@ siteName (Site host port home) =
   (if T.any (== ':') host then "[" <> host <> "]" else host)
     <> (if port == 443 then "" else ":" <> T.pack (show port))
     <> (if home then " (home network)" else "")
-
-{- | What the user has not agreed to yet; nothing once the list is approved.
-Home network access is asked for afresh. @approved@ holds 'siteName's.
--}
-unapproved :: [Text] -> [Site] -> [Site]
-unapproved approved = filter ((`notElem` approved) . siteName)
 
 -- * Addresses
 
@@ -337,7 +330,7 @@ prepare bounds sites call = do
     , site
     )
 
-{- | Make a request for a plugin with these approved sites. Any status is an
+{- | Make a request for a plugin with these declared sites. Any status is an
 answer. A 'Left' names at most the host: never the path, query or headers.
 -}
 fetch :: Net -> Limits -> [Site] -> Call -> IO (Either Text Value)

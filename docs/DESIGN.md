@@ -235,7 +235,7 @@ The video takes the screen, with the player line and one row of keys or a notice
 
 ### Plugin overlays
 
-A box of text, a poster or both, placed at a corner, an edge or the centre of the video, or of the page above the bars. Boxes with the same place stack, a line apart; what does not fit is cut off. Text wraps. A poster needs real images and is left out elsewhere. Menus, prompts and help are drawn over overlays. They take no keys, and are not shown in the `--window` window.
+A box of text, a poster or both, placed at a corner, an edge or the centre of the video, or of the page above the bars. Boxes with the same place stack, a line apart; what does not fit is cut off. Text wraps. A poster needs real images and is left out elsewhere. Menus, prompts and help are drawn over overlays. They take no keys, and are not shown in mpv's own window.
 
 Where a plugin offers it, `O` puts the cursor on a word: `tab` `shift-tab` next and previous, `v` begins or drops a range, `enter` hands the words to the plugin, `esc` ends. Other keys act as usual. In Chinese and Japanese each character counts as a word. A range stays in one overlay.
 

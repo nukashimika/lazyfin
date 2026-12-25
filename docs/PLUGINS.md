@@ -1,7 +1,7 @@
 # Plugins (experimental, api 0)
 
 Anything here may change or be redesigned. Put a `.lua` file in
-`~/.config/lazyfin/plugins/` to install it. Settings lists the plugins found: Enter turns one off or on
+`~/.config/lazyfin/plugins/` to install it (Lazyfin makes the folder). Settings lists the plugins found: Enter turns one off or on
 (remembered) and sets its secrets; "Reload", or `r`, reads the folder again without restarting.
 
 ```lua
@@ -63,7 +63,9 @@ Lazyfin waits at most 2 seconds for plugins when it quits, and shows nothing the
 | `lazyfin.rest(base, headers)` | A client for an API at `base`: see [Web requests](#web-requests) |
 | `lazyfin.filter("subtitle.line", fn)` | Rewrites [subtitle lines](#rewriting-subtitle-lines) before they show |
 | `lazyfin.item_command(name, fn, kinds)` | An entry on the page of an item (`i`), of those `kinds` or of every kind; `fn` gets the item, as `library.item` gives it |
+| `lazyfin.socket(name)` | Connects to a [local socket](#local-sockets) |
 | `lazyfin.now()` | Seconds since 1970 |
+| `lazyfin.pid` | The plugin's process id |
 | `lazyfin.api` | `0` |
 
 An overlay is what to show and where; Lazyfin draws it, and draws it again when the window changes size.
@@ -79,7 +81,7 @@ o:remove()
 `top-right` (unless given), `left`, `center`, `right`, `bottom-left`, `bottom` or `bottom-right`; overlays in the same
 place stack. A spec with neither `text` nor `poster` hides the overlay until an `update` gives it one. Overlays stay
 until removed, or the plugin is turned off; they take no keys (but see below), sit under Lazyfin's own menus and dialogs, and are not
-shown over video in its own window.
+shown over video in mpv's own window.
 
 With `select`, the words of an overlay can be picked:
 
@@ -110,7 +112,7 @@ or `{ fg = , bg = , bold = , underline = }`; what is left out looks as in Mono. 
 terminals and up (others get Terminal) and never under `NO_COLOR`; symbols stay your setting.
 
 Available: Lua's base, `string`, `table` and `math`. Not available: files,
-processes, network, `require`, `load`, `print`. A plugin that raises an error or
+processes, network (but [web requests](#web-requests) and [local sockets](#local-sockets)), `require`, `load`, `print`. A plugin that raises an error or
 takes more than 2 seconds over an event is switched off until it is reloaded or Lazyfin restarts.
 
 Secrets are kept in `~/.local/share/lazyfin/secrets/`, one file per plugin, readable by you only and not
@@ -131,8 +133,7 @@ A plugin names the sites it talks to in the comments at the top of its file:
 -- home site: nas.local:8443
 ```
 
-Names are exact (no wildcards) and the port is 443 unless given. In Settings, "Send data to" approves the
-whole list; a site added later needs approval again, and until then every request fails. An approved site
+Names are exact (no wildcards) and the port is 443 unless given. A listed site
 receives whatever the plugin sends it.
 
 Only HTTPS is used, with certificates checked against the system's. A redirect may go only to a listed
@@ -159,6 +160,27 @@ say nothing for more than 10 seconds. A plugin gets extra time for handling a bo
 limit keeps memory from being filled, but it is far from free: a body that size takes a few gigabytes while
 it is passed on. A `GET` or `HEAD` with `retry` (as `rest` sets) is tried twice more on 429 or 503 when
 `Retry-After` is at most 30 seconds. The plugin gets no other events while it waits.
+
+## Local sockets
+
+A plugin names the Unix sockets it talks to in the comments at the top of its file, one to a line:
+
+```lua
+-- socket: discord-ipc-0
+```
+
+A name that does not start with `/` is in `$XDG_RUNTIME_DIR`; `..` is not allowed. **A socket can give far more than it seems**: Docker's or D-Bus's lets a plugin run
+programs as you. Install only plugins you would trust with that.
+
+```lua
+local s, why = lazyfin.socket("discord-ipc-0")
+s.send(bytes)                  -- true, or nil and why
+local head = s.receive(8)      -- exactly 8 bytes, or nil and why
+s.close()
+```
+
+Bytes pass unchanged (see `string.pack`). `send` and `receive` wait at most 2 seconds, `receive` takes up to 1 MiB,
+and a failure closes the connection. Connections close when the plugin is turned off or Lazyfin quits.
 
 ## Rewriting subtitle lines
 
@@ -194,7 +216,8 @@ lazyfin.list("History", {
 The same style for `prompt`, `confirm` and `overlay`. A lower layer of state and events only if a real plugin
 cannot be written this way.
 
-`examples/plugins/` has working examples: `history.lua`, `watchlist.lua` and `sleep.lua`.
+`examples/plugins/` has working examples: `history.lua`, `watchlist.lua`, `sleep.lua` and
+[`discord.lua`](../examples/plugins/discord.lua) (Discord Rich Presence; setup is at the top of the file).
 
 ## To do
 
@@ -247,16 +270,16 @@ cannot be written this way.
 - [x] JSON
 - [x] Secret settings
 - [x] Web requests, made by Lazyfin and never by the plugin:
-  - [x] the file declares its sites; approved once, and again if the list grows
-  - [x] HTTPS only; redirects stay on approved sites
+  - [x] the file declares its sites
+  - [x] HTTPS only; redirects stay on listed sites
   - [x] home network addresses blocked unless allowed
   - [x] the Jellyfin token is never attached
   - [x] limits on time and response size
-  - [x] the approval says the site receives whatever the plugin sends
 - [x] REST helper on top of web requests (`lazyfin.rest`): base address and headers set once, query and JSON
       encoding, failures as `nil` and a message, retry of reads when the server says to wait
 - [x] Themes: a plugin can supply colours (symbols stay the user's)
 - [x] Add a subtitle file to what is playing
+- [x] Local sockets, named by the plugin like sites
 - [x] The Jellyfin token and password are never handed to a plugin, including through URLs
 
 **Later, not planned soon**
