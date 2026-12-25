@@ -10,7 +10,40 @@
 #include "lazyfin_engine.h"
 
 #include <libavcodec/avcodec.h>
+#include <pthread.h>
 #include <stddef.h>
+#include <time.h>
+
+/* Condition variables timed on CLOCK_MONOTONIC. macOS cannot set a condition's
+ * clock, so there the time left is waited for instead. */
+static inline void lf_cond_init(pthread_cond_t *cond) {
+#ifdef __APPLE__
+  pthread_cond_init(cond, NULL);
+#else
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+  pthread_cond_init(cond, &attr);
+  pthread_condattr_destroy(&attr);
+#endif
+}
+
+static inline int lf_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *lock,
+                                    const struct timespec *until) {
+#ifdef __APPLE__
+  struct timespec left;
+  clock_gettime(CLOCK_MONOTONIC, &left);
+  left.tv_sec = until->tv_sec - left.tv_sec;
+  left.tv_nsec = until->tv_nsec - left.tv_nsec;
+  if (left.tv_nsec < 0)
+    left.tv_sec--, left.tv_nsec += 1000000000L;
+  if (left.tv_sec < 0)
+    left.tv_sec = left.tv_nsec = 0;
+  return pthread_cond_timedwait_relative_np(cond, lock, &left);
+#else
+  return pthread_cond_timedwait(cond, lock, until);
+#endif
+}
 
 /* ---- Packet queue (queue.c) ---------------------------------------------
  *

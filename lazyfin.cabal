@@ -83,7 +83,6 @@ library
     cbits/audio.c
     cbits/clock.c
     cbits/engine.c
-    cbits/latency.c
     cbits/net.c
     cbits/queue.c
     cbits/subtitle.c
@@ -96,9 +95,13 @@ library
     , libavfilter
     , libavformat
     , libavutil
-    , libpipewire-0.3
     , libswresample
     , libswscale
+  if os(linux)
+    c-sources:         cbits/latency.c
+    pkgconfig-depends: libpipewire-0.3
+  else
+    c-sources:         cbits/latency_none.c
 
 executable lazyfin
   import:         shared

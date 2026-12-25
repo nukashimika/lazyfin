@@ -26,12 +26,8 @@ lf_queue *lf_queue_new(void) {
   lf_queue *q = calloc(1, sizeof *q);
   if (!q)
     return NULL;
-  pthread_condattr_t attr;
-  pthread_condattr_init(&attr);
-  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
   pthread_mutex_init(&q->lock, NULL);
-  pthread_cond_init(&q->filled, &attr);
-  pthread_condattr_destroy(&attr);
+  lf_cond_init(&q->filled);
   return q;
 }
 
@@ -106,7 +102,7 @@ int lf_queue_pop(lf_queue *q, lf_item *out, int timeout_ms) {
   int result = 0;
   pthread_mutex_lock(&q->lock);
   while (!q->head && !q->aborted)
-    if (pthread_cond_timedwait(&q->filled, &q->lock, &until) == ETIMEDOUT)
+    if (lf_cond_timedwait(&q->filled, &q->lock, &until) == ETIMEDOUT)
       break;
   if (q->aborted) {
     result = LF_ERR_STOPPED;

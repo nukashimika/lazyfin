@@ -1,4 +1,4 @@
-{- | Experimental Lua plugins (api 0); see docs/PLUGINS.md. Expect it to change.
+{- | Experimental Lua plugins (api 0); see PLUGINS.md. Expect it to change.
 
 Each plugin is a process of its own ('pluginProcess', this same program), so one
 that hangs or crashes is killed without touching anything else, and it never

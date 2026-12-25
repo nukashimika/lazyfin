@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __GLIBC__
 #include <malloc.h>
+#endif
 
 #define QUEUE_BYTES (64 * 1024 * 1024)
 #define FETCH_TRIES 3
@@ -677,12 +679,8 @@ lf_engine *lf_open(const lf_config *c, int *error) {
   lf_engine *e = calloc(1, sizeof *e);
   if (!e)
     return NULL;
-  pthread_condattr_t attr;
-  pthread_condattr_init(&attr);
-  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
   pthread_mutex_init(&e->lock, NULL);
-  pthread_cond_init(&e->changed, &attr);
-  pthread_condattr_destroy(&attr);
+  lf_cond_init(&e->changed);
 
   e->url = location(c->url);
   e->audio_only = c->audio_only;
@@ -784,7 +782,9 @@ void lf_close(lf_engine *e) {
   free(e);
   /* glibc keeps what the decoders freed: reopening grew memory by 85 MB in ten
    * minutes while the heap in use stayed near 30 MB. */
+#ifdef __GLIBC__
   malloc_trim(0);
+#endif
 }
 
 void lf_get_status(lf_engine *e, lf_status *out) {

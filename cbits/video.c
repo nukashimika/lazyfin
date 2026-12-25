@@ -24,7 +24,7 @@ static void wait_for(lf_engine *e, double seconds) {
   long ns = until.tv_nsec + (long)(seconds * 1e9);
   until.tv_sec += ns / 1000000000L;
   until.tv_nsec = ns % 1000000000L;
-  pthread_cond_timedwait(&e->changed, &e->lock, &until);
+  lf_cond_timedwait(&e->changed, &e->lock, &until);
 }
 
 /* ---- Decode thread ------------------------------------------------------ */

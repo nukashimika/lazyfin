@@ -1,3 +1,4 @@
 /dist-newstyle/
 /.cabal-home/
 /.comms/
+/.build-deps/

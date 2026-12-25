@@ -4,6 +4,7 @@ The plugin names its sockets in its file, as with web sites. Bytes cross the lin
 -}
 module Plugin.Socket (declaredSockets, Sockets, newSockets, socketQuestion, closeSockets) where
 
+import Control.Applicative ((<|>))
 import Control.Exception
 import Control.Monad (unless)
 import Data.Aeson
@@ -75,10 +76,11 @@ socketQuestion open plugin allowed question =
           case op of
             "open" -> do
               drop_
-              runtime <- lookupEnv "XDG_RUNTIME_DIR"
+              -- macOS has no XDG_RUNTIME_DIR; its TMPDIR is the per-user equivalent.
+              runtime <- (<|>) <$> lookupEnv "XDG_RUNTIME_DIR" <*> lookupEnv "TMPDIR"
               let file = T.unpack name
               case if isAbsolute file then Just file else (</> file) <$> runtime of
-                Nothing -> pure (Left "XDG_RUNTIME_DIR is not set")
+                Nothing -> pure (Left "neither XDG_RUNTIME_DIR nor TMPDIR is set")
                 Just path ->
                   try (bracketOnError (socket AF_UNIX Stream defaultProtocol) close (\s -> s <$ connect s (SockAddrUnix path))) >>= \case
                     Left (_ :: IOException) -> pure (Left "could not connect")
