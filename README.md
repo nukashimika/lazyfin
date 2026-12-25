@@ -100,7 +100,7 @@ The experimental Lua plugin API supports custom commands, themes, lists, overlay
 
 Press `O` to select text in a plugin overlay. Use `Tab` to move between words, `v` to begin a range selection, `Enter` to submit the selection and `Esc` to exit selection mode.
 
-See the [plugin documentation](docs/PLUGINS.md) and [example plugins](examples/plugins/), including Discord Rich Presence integration.
+See the [plugin documentation](PLUGINS.md) and [example plugins](examples/plugins/), including Discord Rich Presence integration.
 
 ## Known limitations
 
