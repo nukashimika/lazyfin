@@ -144,6 +144,7 @@ Item collections are Lua arrays. The `on` argument is a boolean.
 | `id` | Jellyfin item ID |
 | `kind` | Lowercase item type, e.g. `movie` or `episode` |
 | `name` | Item name |
+| `original_title` | Title in the original language, if the server knows it |
 | `year` | Release year |
 | `series`, `series_id` | Series name and ID |
 | `season`, `episode` | Season and episode numbers |
@@ -353,6 +354,16 @@ end)
 Filters run in registration order within each plugin and in plugin-name order across plugins. Lines are submitted up to ten seconds before display. Playback does not wait for a filter: late or missing results leave the original text in place. Lines already displayed, including those encountered immediately after starting or seeking, are not modified. Replacement text is limited to 2,000 characters.
 
 Input text contains no markup. Replacements preserve line-level positioning and styling but not inline styling such as individual italic or coloured words. Bitmap subtitles (PGS, DVD, DVB) and mpv playback are not supported by this API.
+
+## Name filters
+
+`lazyfin.filter("item.name", fn)` renames library items as Lazyfin shows them. The callback receives a library item and returns its new name, or `nil` to leave it unchanged. The server is not changed: lists keep the server's sort order, and `lazyfin.library` results keep the server's names.
+
+```lua
+lazyfin.filter("item.name", function(item)
+  if item.kind == "series" then return item.original_title end
+end)
+```
 
 ## Examples
 

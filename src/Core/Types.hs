@@ -28,6 +28,7 @@ data ItemKind
 data Item = Item
   { itemId :: ItemId
   , itemName :: Text
+  , itemOriginalTitle :: Maybe Text
   , itemKind :: ItemKind
   , itemYear :: Maybe Int
   , itemOverview :: Maybe Text

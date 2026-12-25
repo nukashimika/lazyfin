@@ -38,6 +38,7 @@ instance FromJSON WItem where
   parseJSON = withObject "BaseItemDto" $ \o -> do
     ident <- ItemId <$> o .: "Id"
     name <- fromMaybe "" <$> o .:? "Name"
+    original <- o .:? "OriginalTitle"
     kind <- maybe OtherKind toKind <$> o .:? "Type"
     year <- o .:? "ProductionYear"
     overview <- o .:? "Overview"
@@ -68,6 +69,7 @@ instance FromJSON WItem where
       Item
         { itemId = ident
         , itemName = name
+        , itemOriginalTitle = original
         , itemKind = kind
         , itemYear = year
         , itemOverview = overview

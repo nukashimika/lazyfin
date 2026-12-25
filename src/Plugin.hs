@@ -85,8 +85,8 @@ data Host = Host
   , offeredThemes :: IORef [(Text, PluginTheme)] -- ^ by plugin
   , entries :: IORef [ItemAction] -- ^ for items' pages
   , repaint :: IORef (IO ()) -- ^ tells the interface that themes, keys or overlays changed
-  , filtering :: IORef [Text] -- ^ the plugins that rewrite subtitle lines
-  , rewrites :: IORef (Int, Map.Map Int (Text, MVar (Maybe Text))) -- ^ lines out with a plugin, by number
+  , filtering :: IORef [(Text, Text)] -- ^ what is rewritten, and by which plugin
+  , rewrites :: IORef (Int, Map.Map Int (Text, MVar (Maybe Text))) -- ^ what is out with a plugin, by number
   , shownOverlays :: IORef [((Text, Int), Overlay)] -- ^ by plugin and its number for it
   }
 
@@ -130,7 +130,7 @@ start host plugin = do
   inbox <- newChan
   finished <- newEmptyMVar
   broken <- newIORef False
-  atomicModifyIORef' (filtering host) ((,()) . filter (/= plugin))
+  atomicModifyIORef' (filtering host) ((,()) . filter ((/= plugin) . snd))
   writeChan inbox (Just (eventMessage "launch" []))
   let (program, args) = command host
       file = folder host </> T.unpack plugin <> ".lua"
@@ -500,8 +500,8 @@ serve host plugin program args broken inbox =
           Right theme ->
             retheme host $ \ts -> [t | t@(p, old) <- ts, (p, themeName old) /= (plugin, themeName theme)] ++ [(plugin, theme)]
       for_ (field said "filter" :: Maybe Text) $ \what ->
-        when (what == "subtitle.line") $
-          atomicModifyIORef' (filtering host) (\ps -> (filter (/= plugin) ps ++ [plugin], ()))
+        when (what `elem` ["subtitle.line", "item.name"]) $
+          atomicModifyIORef' (filtering host) (\ps -> (filter (/= (what, plugin)) ps ++ [(what, plugin)], ()))
       for_ (field said "filtered") $ \ident -> do
         (_, out) <- readIORef (rewrites host)
         for_ (Map.lookup ident out) $ \(asked, box) ->
@@ -530,7 +530,7 @@ serve host plugin program args broken inbox =
             _ -> Nothing
       for_ asked $ \c -> readIORef (current host) >>= mapM_ (\p -> playerCommand p c)
 
--- | Microseconds a line may be out with one plugin, what it asks for included.
+-- | Microseconds a filter may be out with one plugin, what it asks for included.
 rewriteLimit :: Int
 rewriteLimit = 5000000
 
@@ -539,22 +539,45 @@ One that is off, slow or failing leaves the text it was given.
 -}
 subtitleFilter :: Host -> LineFilter
 subtitleFilter host = do
-  names <- readIORef (filtering host)
-  now <- readIORef (loaded host)
-  chosen <- filterM (\(_, r) -> not <$> readIORef (failed r)) [(name l, r) | l <- now, name l `elem` names, Just r <- [running l]]
+  chosen <- filtersFor host "subtitle.line"
   pure $
     if null chosen
       then Nothing
       else Just (\line -> foldM (rewritten line) (lineText line) chosen)
   where
-    rewritten line text (plugin, r) = do
-      box <- newEmptyMVar
-      ident <- atomicModifyIORef' (rewrites host) (\(n, out) -> ((n + 1, Map.insert n (plugin, box) out), n))
+    rewritten line text chosen = do
       let shown = object ["text" .= text, "start" .= lineStart line, "end" .= lineEnd line]
-      writeChan (queue r) (Just (eventMessage "filter" ["id" .= ident, "line" .= shown]))
-      said <- timeout rewriteLimit (takeMVar box)
-      atomicModifyIORef' (rewrites host) (\(n, out) -> ((n, Map.delete ident out), ()))
-      pure (maybe text (T.take 2000) (join said))
+      maybe text (T.take 2000) <$> throughPlugin host chosen ["line" .= shown]
+
+-- | Items under the names the plugins give them, asked a list at a time.
+renamed :: Host -> [Item] -> IO [Item]
+renamed _ [] = pure []
+renamed host found = filtersFor host "item.name" >>= foldM through found
+  where
+    through items chosen = do
+      said <- throughPlugin host chosen ["items" .= map (object . itemEntry) items]
+      pure $ case said >>= decodeStrict . encodeUtf8 of
+        Just names | length names == length items -> zipWith called items names
+        _ -> items
+    -- It ends up on the terminal: no escape sequences.
+    called item new = item{itemName = T.take 500 (T.filter (not . isControl) new)}
+
+-- | The working plugins that rewrite this, in name order.
+filtersFor :: Host -> Text -> IO [(Text, Running)]
+filtersFor host what = do
+  names <- readIORef (filtering host)
+  now <- readIORef (loaded host)
+  filterM (\(_, r) -> not <$> readIORef (failed r)) [(name l, r) | l <- now, (what, name l) `elem` names, Just r <- [running l]]
+
+-- | What one plugin's filters make of this; Nothing if it does not say in time.
+throughPlugin :: Host -> (Text, Running) -> [Pair] -> IO (Maybe Text)
+throughPlugin host (plugin, r) payload = do
+  box <- newEmptyMVar
+  ident <- atomicModifyIORef' (rewrites host) (\(n, out) -> ((n + 1, Map.insert n (plugin, box) out), n))
+  writeChan (queue r) (Just (eventMessage "filter" (("id" .= ident) : payload)))
+  said <- timeout rewriteLimit (takeMVar box)
+  atomicModifyIORef' (rewrites host) (\(n, out) -> ((n, Map.delete ident out), ()))
+  pure (join said)
 
 -- | No answer is coming from this plugin: stop waiting for one.
 unanswered :: Host -> Text -> IO ()
@@ -626,7 +649,9 @@ libraryCall backend emit question = case verb of
     entry = object . itemEntry
 
 {- | The plugins' view of the library: what is being played, and by whom. Their
-messages arrive the way another device's would.
+messages arrive the way another device's would. Items pass through the
+@item.name@ filters on the way to the interface; what a plugin asks for itself
+does not, as it would be waiting on its own answer.
 -}
 hookBackend :: Host -> Backend -> Backend
 hookBackend host backend =
@@ -636,12 +661,23 @@ hookBackend host backend =
         onNotice host (emit . IncomingMessage)
         listenRemote backend emit
     , preparePlayback = \item options -> do
-        result <- preparePlayback backend item options
+        -- What another device sent has not been through the filters yet.
+        shown <- fromMaybe item . listToMaybe <$> renamed host [item]
+        result <- preparePlayback backend shown options
         for_ result $ \(request, _) -> do
           account <- savedAccount backend
-          writeIORef (prepared host) (Just (playUrl request, describe item ++ ["user" .= accountUser a | Just a <- [account]]))
+          writeIORef (prepared host) (Just (playUrl request, describe shown ++ ["user" .= accountUser a | Just a <- [account]]))
         pure result
+    , browse = \source query from ->
+        browse backend source query from >>= traverse (\page -> (\items -> page{pageItems = items}) <$> renamed host (pageItems page))
+    , searchItems = named . searchItems backend
+    , resumeItems = named (resumeItems backend)
+    , nextUp = named (nextUp backend)
+    , latestItems = named (latestItems backend)
+    , itemsById = named . itemsById backend
     }
+  where
+    named act = act >>= traverse (renamed host)
 
 -- | An item as the library and the queue give it.
 itemEntry :: Item -> [Pair]
@@ -654,6 +690,7 @@ itemEntry i =
 describe :: Item -> [Pair]
 describe item =
   ["id" .= ident (itemId item), "kind" .= T.toLower (T.pack (show (itemKind item))), "name" .= itemName item]
+    ++ ["original_title" .= n | Just n <- [itemOriginalTitle item]]
     ++ ["year" .= n | Just n <- [itemYear item]]
     ++ ["series" .= n | Just n <- [itemSeriesName item]]
     ++ ["series_id" .= ident n | Just n <- [itemSeriesId item]]
@@ -958,7 +995,7 @@ setUp stored ask moving = do
     ident <- Lua.tointeger 1
     text <- Lua.tostring 2
     for_ ((,) <$> ident <*> text) $ \(i, t) ->
-      Lua.liftIO (tell ["filtered" .= (fromIntegral i :: Int), "text" .= decodeUtf8Lenient (B.take 8000 t)])
+      Lua.liftIO (tell ["filtered" .= (fromIntegral i :: Int), "text" .= decodeUtf8Lenient (B.take 262144 t)])
   register "__moving" $ Lua.tointeger 1 >>= mapM_ (Lua.liftIO . moving . fromIntegral)
   register "__pause" $ Lua.toboolean 1 >>= \paused -> command "pause" ["value" .= paused]
   register "__seek" $ number "seek"
@@ -1160,11 +1197,12 @@ prelude =
   \  commands[name] = fn\n\
   \  offer(name, key)\n\
   \end\n\
-  \local offer_filter, filtered, filters = __filter, __filtered, {}\n\
+  \local offer_filter, filtered = __filter, __filtered\n\
+  \local filters = { ['subtitle.line'] = {}, ['item.name'] = {} }\n\
   \function lazyfin.filter(what, fn)\n\
-  \  if what ~= 'subtitle.line' then error('unknown filter ' .. tostring(what), 2) end\n\
+  \  if not filters[what] then error('unknown filter ' .. tostring(what), 2) end\n\
   \  if type(fn) ~= 'function' then error('a filter takes a function', 2) end\n\
-  \  filters[#filters + 1] = fn\n\
+  \  filters[what][#filters[what] + 1] = fn\n\
   \  offer_filter(what)\n\
   \end\n\
   \local offer_action, item_commands = __item_command, {}\n\
@@ -1178,9 +1216,20 @@ prelude =
   \    if item_commands[data.label] then return item_commands[data.label](data.item) end\n\
   \    return\n\
   \  end\n\
+  \  if event == 'filter' and data.items then\n\
+  \    local names = {}\n\
+  \    for i, item in ipairs(data.items) do\n\
+  \      for _, fn in ipairs(filters['item.name']) do\n\
+  \        local out = fn(item)\n\
+  \        if type(out) == 'string' and out ~= '' then item.name = out end\n\
+  \      end\n\
+  \      names[i] = item.name\n\
+  \    end\n\
+  \    return filtered(data.id, encode(names))\n\
+  \  end\n\
   \  if event == 'filter' then\n\
   \    local text = data.line.text\n\
-  \    for _, fn in ipairs(filters) do\n\
+  \    for _, fn in ipairs(filters['subtitle.line']) do\n\
   \      local out = fn({ text = text, start = data.line.start, ['end'] = data.line['end'] })\n\
   \      if type(out) == 'table' then out = out.text end\n\
   \      if type(out) == 'string' then text = out end\n\
