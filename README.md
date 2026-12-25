@@ -1,101 +1,139 @@
 # Lazyfin
 
-Keyboard-first Jellyfin client for the terminal. Haskell, Brick and its own FFmpeg player.
+Lazyfin is a keyboard-driven Jellyfin client for the terminal, written in Haskell using Brick. It has its own FFmpeg-based player and uses the Kitty graphics protocol to display video and artwork directly in the terminal.
 
-## Run
+## Building and running
 
-Needs Ghostty or kitty for video in the terminal (elsewhere it needs mpv), and:
+Building Lazyfin requires GHC 9.10, Cabal, a C compiler, `pkg-config` and the development files for the following libraries:
 
-| To | Install |
+- FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`)
+- libass
+- libpipewire
+- SDL3 (3.3 or later)
+
+On Arch Linux and Artix, the corresponding packages are `ghc`, `cabal-install`, `pkgconf`, `ffmpeg`, `libass`, `libpipewire` and `sdl3`.
+
+The versions used for development are FFmpeg 9.1, libass 0.17.5 and SDL 3.4.20. Older versions have not been tested. The Haskell SDL3 binding is vendored with a few [local patches](vendor/sdl3-hs/PATCHES.md).
+
+The runtime requires the shared libraries above and a working PipeWire, PulseAudio or ALSA setup. Use Ghostty or kitty for video playback within the terminal; other terminals require mpv and a graphical desktop session for video.
+
+From the project directory:
+
+```sh
+cabal run lazyfin
+```
+
+To keep Cabal's package index and store within the project, set `CABAL_DIR` before running Cabal:
+
+```sh
+export CABAL_DIR="$PWD/.cabal-home"
+```
+
+Enter your Jellyfin server address and credentials when prompted. Addresses without a URL scheme default to HTTPS, except local addresses on port 8096, which default to HTTP. The access token is stored in the XDG configuration directory with file permissions of `0600`. The password is not stored.
+
+## Navigation and playback
+
+`Tab` moves between the sidebar, content and detail panes, `Enter` activates the selected item, and `Esc` goes back. Press `?` for the full list of key bindings.
+
+During video playback in the terminal:
+
+| Key | Action |
 |---|---|
-| build | GHC 9.10, Cabal, a C compiler, `pkg-config`, and the development files of FFmpeg (`libavcodec`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`), `libass`, `libpipewire` and SDL3 (3.3 or later) |
-| run | the libraries above, and PipeWire, PulseAudio or ALSA |
+| `Space` | Pause or resume |
+| `←` / `→` | Seek |
+| `↑` / `↓` | Adjust volume |
+| `a` | Select an audio track |
+| `c` / `C` | Toggle subtitles / select a subtitle track |
+| `n` / `p` | Next / previous item |
+| `b` | Open chapter list |
+| `z` | Change playback speed |
+| `s` | Stop playback |
+| `f` | Toggle controls |
+| `Esc` | Return to the library without stopping playback |
 
-On Arch and Artix: `ghc cabal-install pkgconf ffmpeg libass libpipewire sdl3`. Built against FFmpeg 9.1, libass 0.17.5
-and SDL 3.4.20; older versions are untried. SDL3 is used through a [patched](vendor/sdl3-hs/PATCHES.md) copy of the Haskell
-`sdl3` binding.
+Press `v` on the Now Playing page to return to the video.
 
-Lazyfin plays video itself. Until Lazyfin ships, mpv stays as a fallback: `LAZYFIN_ENGINE=mpv` uses it instead,
-with the `kitty` video output in the terminal. `LAZYFIN_HWDEC=no` turns off hardware decoding in Lazyfin's own player.
+In terminals without Kitty graphics support, video opens in a separate mpv window and uses mpv's playback controls. Without a graphical desktop session or terminal graphics support, only audio playback is available.
 
-    cabal run lazyfin               # your server
+Artwork is rendered graphically in Ghostty and kitty, and approximated with block characters in other terminals supporting 256 colours or true colour. Artwork is omitted in the Mono theme, ASCII-only mode and when `NO_COLOR` is set.
 
-To keep Cabal's store and index inside the project, export `CABAL_DIR="$PWD/.cabal-home"` first.
+### Playback engine
 
-`Tab` moves between sidebar, content and detail, `Enter` acts, `Esc` goes back, `?` lists all keys.
+Lazyfin uses its own player by default. Two environment variables allow you to change this behaviour:
 
-A server address without a scheme means `https`, except `:8096` on a local host.
-The access token is saved in the XDG config directory (mode 0600); the password is never stored.
-
-## Watching
-
-Video plays inside the terminal. `Space` pauses, `←` `→` seek, `↑` `↓` set volume, `a` audio, `c` subtitles on/off (`C` to choose),
-`n` `p` next and previous, `b` chapters, `z` speed, `s` stop, `f` hides the controls,
-`Esc` returns to the library while playback continues.
-`v` on Now Playing goes back to the video.
-
-In a terminal without the Kitty graphics protocol, video opens in mpv's own window, with mpv's keys; with no desktop
-session (a console, plain SSH) only music plays.
-Posters are real images in Ghostty and kitty, block characters in other terminals with 256 or true colour,
-and left out with the Mono theme, ASCII only or `NO_COLOR`.
-
-`O` picks words from a plugin's overlay: `Tab` moves, `v` starts a range, `Enter` hands them to the plugin, `Esc` ends.
-
-## mpv settings
-
-These apply with `LAZYFIN_ENGINE=mpv`, and in terminals without Kitty graphics. Lazyfin does **not** read your `mpv.conf`, scripts (including system ones such as `mpv-mpris`) or key bindings: a control socket, script or log file named there
-could hand your Jellyfin token to other programs or to the network. To pass a setting, use
-`LAZYFIN_MPV_ARGS` (split on spaces), for example `LAZYFIN_MPV_ARGS="--hwdec=auto-safe --audio-device=..."`.
-Don't pass `--include` with your whole `mpv.conf`; that brings the problem back.
-
-## Licences
-
-The libraries are linked dynamically. A binary you give to others must meet their terms:
-
-| Library | Licence |
+| Variable | Effect |
 |---|---|
-| FFmpeg | LGPL or GPL, depending on how it was built; the Arch and Artix build is GPL-3.0, which then covers the distributed binary |
-| libass | ISC |
-| libpipewire | MIT |
-| SDL3 | zlib |
-| `sdl3` Haskell binding ([vendor/sdl3-hs](vendor/sdl3-hs/LICENSE)) | BSD-3-Clause |
+| `LAZYFIN_ENGINE=mpv` | Use mpv instead of the native player, with Kitty graphics output where available |
+| `LAZYFIN_HWDEC=no` | Disable hardware decoding in the native player |
 
-Lazyfin itself is GPL-3.0-or-later ([LICENSE](LICENSE)).
+### mpv configuration
 
-## Layout
+When using mpv, Lazyfin disables the loading of mpv configuration files, scripts (including system-wide scripts such as `mpv-mpris`) and custom key bindings. This is intentional: a script, IPC socket or log file configured outside Lazyfin could expose the Jellyfin access token.
 
-| Path | Contents |
-|---|---|
-| `src/Core/` | Shared types (`Backend`, `Player`) and report glue (`Session`) |
-| `src/Jellyfin/` | HTTP client, config |
-| `src/Playback/` | Native engine binding, sound output, mpv over JSON IPC |
-| `cbits/` | Native engine in C |
-| `vendor/sdl3-hs/` | SDL3 binding, [patched](vendor/sdl3-hs/PATCHES.md) |
-| `src/Terminal/` | Kitty graphics: detection, video frames, images, sharing output with Vty |
-| `src/UI/` | Brick interface |
-| `src/Plugin.hs`, `src/Plugin/` | Lua plugin host and web requests ([API](docs/PLUGINS.md)) |
-| `examples/plugins/` | Example plugins |
+Individual mpv options can be supplied through `LAZYFIN_MPV_ARGS`, which is split on whitespace. For example:
 
-`Core.Queue` is the playback queue. `Backend` and `StartPlayer` are plain records and functions.
-Blocking calls run off the UI thread. Playback knows nothing about Jellyfin.
+```sh
+LAZYFIN_MPV_ARGS="--hwdec=auto-safe --audio-device=..." cabal run lazyfin
+```
 
-## Known limitations
-
-- Used against one real Jellyfin server so far; Transcoding has not been tried against a real server.
-- On a test sound server, sound was last measured 0 to 7 ms from the picture at normal speed, about 21 ms at 1.5x and about 109 ms at 2x (on a loaded machine). Bluetooth is untried. Settings has an audio delay.
-- Trailers are local files only; YouTube trailers are not supported.
-- Home's lists, search results, History, playlists and Live TV lists cannot be sorted or filtered.
-- While transcoding, changing audio or subtitles restarts playback at the same position.
-- A subtitle file that fails to load stays in the list and shows nothing; with mpv it shifts the numbering of the later ones.
-- Automated video checks run in Ghostty 1.4 on a virtual X display. kitty and SSH are untried. tmux is not supported.
-- The native engine scales and tone-maps on the GPU, or on the CPU without one. It opens the card at the main menu and keeps compiled shaders in `~/.cache/lazyfin/shaders`. HDR10 and Dolby Vision (profile 5 and 8.1 test clips) are checked; HLG is not, and none of it has been seen on an HDR screen. Without a working GPU, HDR drops frames. Hardware decoding has only been tried on NVIDIA.
-- In the terminal, frames are at most 1280 pixels wide (480 without shared memory, as over SSH); larger windows scale them up.
-- `kill -9` or a crash sends Jellyfin no final "stopped" report.
-- The chapter list shows only chapters the server reports; the chapter keys also follow the file's own.
+Avoid using `--include` to load your usual `mpv.conf`, as this defeats the isolation described above.
 
 ## Plugins
 
-Experimental Lua plugins: commands, themes, lists, overlays over pages and video, entries on an item's page, web requests, local sockets (there is a Discord Rich Presence one)
-and rewriting subtitle lines (text subtitles in Lazyfin's own player only). Overlays are not shown in mpv's window.
-See [docs/PLUGINS.md](docs/PLUGINS.md). Lua and `hslua` are MIT-licensed.
+Lazyfin has an experimental Lua plugin API for playback events and commands, custom themes and lists, overlays on library pages and video, additional entries on item pages, HTTP requests and local sockets. Plugins can also modify text subtitles during playback in the native player. Overlays are not rendered in mpv's separate window.
 
+To select text in a plugin overlay, press `O`. Use `Tab` to move between words, `v` to begin a range selection and `Enter` to pass the selection to the plugin. `Esc` leaves selection mode.
+
+See the [plugin API documentation](docs/PLUGINS.md) and [example plugins](examples/plugins/), including a Discord Rich Presence integration. The API is experimental and may change.
+
+## Limitations and testing
+
+### Jellyfin and the interface
+
+- Lazyfin has been used with one real Jellyfin server. Transcoding has not yet been tested against a real server.
+- Only locally hosted trailers are supported; YouTube trailers are not.
+- The lists on Home, search results, History, playlists and Live TV cannot be sorted or filtered.
+- Changing audio or subtitle tracks during transcoding restarts playback at the current position.
+- External subtitle files that fail to load remain listed but display nothing. With mpv, a failed load also shifts the numbering of subsequent tracks.
+- The chapter list contains only chapters reported by Jellyfin, although the chapter navigation keys can also follow chapters embedded in the file.
+- A crash or termination with `SIGKILL` prevents the final playback-stopped report from reaching Jellyfin.
+
+### Video and audio
+
+- Automated video tests run in Ghostty 1.4 on a virtual X display. Playback in kitty and over SSH has not been tested. tmux is unsupported.
+- Terminal video frames are limited to 1280 pixels in width, or 480 pixels when shared memory is unavailable (for example, over SSH). Larger display areas upscale the resulting frames.
+- The native player performs scaling and tone mapping on the GPU when available, falling back to the CPU otherwise. GPU initialisation can take place while the menus are open; compiled shaders are cached in `~/.cache/lazyfin/shaders`.
+- HDR10 and Dolby Vision (profiles 5 and 8.1) have been tested with sample clips, but not on an HDR display. HLG is untested. HDR playback drops frames without a working GPU.
+- Hardware decoding has only been tested on NVIDIA hardware.
+- In the most recent audio synchronisation tests, the measured audio/video offset was 0–7 ms at normal speed, approximately 21 ms at 1.5× and 109 ms at 2× on a loaded machine. These measurements were taken using a test sound server. Bluetooth audio has not been tested. An audio delay adjustment is available in Settings.
+
+## Source layout
+
+| Path | Contents |
+|---|---|
+| `src/Core/` | Shared backend and player interfaces, playback queue and session reporting |
+| `src/Jellyfin/` | Jellyfin HTTP client and configuration |
+| `src/Playback/` | Native player bindings, audio output and mpv JSON IPC |
+| `cbits/` | Native playback engine, written in C |
+| `vendor/sdl3-hs/` | Patched Haskell SDL3 binding |
+| `src/Terminal/` | Kitty graphics detection and rendering, including coordination with Vty |
+| `src/UI/` | Brick interface |
+| `src/Plugin.hs`, `src/Plugin/` | Lua plugin host and networking |
+| `examples/plugins/` | Example Lua plugins |
+
+The playback layer is independent of Jellyfin. `Core.Types` defines the backend and player interfaces as records and functions, `Core.Queue` manages the playback queue, and `Core.Session` handles session reporting. Blocking operations run outside the UI thread.
+
+## Licence
+
+Lazyfin is licensed under the GPL-3.0-or-later ([LICENSE](LICENSE)). Its dynamically linked dependencies have their own licence terms, which must also be observed when distributing binaries.
+
+| Dependency | Licence |
+|---|---|
+| FFmpeg | LGPL or GPL, depending on build configuration |
+| libass | ISC |
+| libpipewire | MIT |
+| SDL3 | zlib |
+| [Haskell SDL3 binding](vendor/sdl3-hs/LICENSE) | BSD-3-Clause |
+| Lua and hslua | MIT |
+
+The FFmpeg packages used on Arch and Artix are GPL-3.0 builds; binaries linked against them must comply with the applicable GPL terms.
